@@ -458,6 +458,7 @@ export async function getPeriodAndStores(
     }));
 
     let regionMap: Record<string, string> = {};
+    let findingFile: { id: string; name: string } | null = null;
     try {
       const findingInfo = await findMonthlyFindingFile(
         config.findingRootId,
@@ -466,6 +467,7 @@ export async function getPeriodAndStores(
         token
       );
       if (findingInfo) {
+        findingFile = { id: findingInfo.id, name: findingInfo.name };
         regionMap = await buildStoreRegionMap(findingInfo.id, token);
       }
     } catch {
@@ -487,6 +489,7 @@ export async function getPeriodAndStores(
         selectedYear,
         selectedMonth,
         stores: [],
+        findingFile,
         warning: `Folder Data Analysis untuk ${monthLabel(selectedMonth)} ${selectedYear} belum tersedia.`,
       };
     }
@@ -501,6 +504,7 @@ export async function getPeriodAndStores(
       selectedYear,
       selectedMonth,
       stores,
+      findingFile,
       warning: stores.length
         ? ''
         : `Tidak ada file store di folder ${monthLabel(selectedMonth)} ${selectedYear}.`,

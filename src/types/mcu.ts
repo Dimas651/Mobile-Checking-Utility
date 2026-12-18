@@ -1,4 +1,4 @@
-export type SheetTabKey = 'INTITO' | 'WASTE' | 'PROCESS';
+export type SheetTabKey = 'INTITO' | 'WASTE' | 'PROCESS' | 'DAILY_SO';
 export type FilterMode = 'PENDING' | 'CAR' | 'ALL' | 'CLEAR';
 
 export interface RootFolderConfig {
@@ -28,6 +28,7 @@ export interface PeriodAndStoresResult {
   selectedYear: string;
   selectedMonth: number;
   stores: StoreEntry[];
+  findingFile?: { id: string; name: string } | null;
   warning?: string;
   error?: string;
 }
@@ -100,12 +101,78 @@ export interface ParsedSheetTab {
   dates: string[];
 }
 
+export type DailySoArea = 'Utuh' | 'Potong' | 'Utuh & Potong';
+
+export interface DailySoDayCell {
+  day: number;
+  utuh: number;
+  potong: number;
+  total: number;
+  utuhRaw: string;
+  potongRaw: string;
+  adjustedByCc: boolean;
+  utuhNote?: string;
+  potongNote?: string;
+}
+
+export interface DailySoAnomaly {
+  id: string;
+  row: number;
+  sku: string;
+  category: string;
+  item: string;
+  uomUtuh: string;
+  uomPotong: string;
+  date: number;
+  area: DailySoArea;
+  issue: string;
+  utuh: number;
+  potong: number;
+  recommendedKlasifikasi: string;
+}
+
+export interface DailySoItem {
+  row: number;
+  sku: string;
+  category: string;
+  item: string;
+  uomUtuh: string;
+  uomPotong: string;
+  isTargetCategory: boolean;
+  isRowAdjustedByCc: boolean;
+  days: Record<number, DailySoDayCell>;
+  anomalies: DailySoAnomaly[];
+  hasAnomaly: boolean;
+}
+
+export interface DailySoTabData {
+  found: boolean;
+  sheetName: string;
+  sheetId?: number;
+  items: DailySoItem[];
+  anomalies: DailySoAnomaly[];
+  categories: string[];
+  availableDays: number[];
+}
+
+export interface MasterFindingDropdowns {
+  klasifikasiList: string[];
+  findingSheetList: string[];
+  itemList: string[];
+  statusList: string[];
+  followUpList: string[];
+  findingFileName?: string;
+  detectedRegion?: 'REGION 1' | 'REGION 2' | '';
+  error?: string;
+}
+
 export interface StoreCheckDataResult {
   success: boolean;
   isGoogleSheet: boolean;
   intito: ParsedSheetTab;
   waste: ParsedSheetTab;
   process: ParsedSheetTab;
+  dailySo: DailySoTabData;
   error?: string;
 }
 

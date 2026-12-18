@@ -15,12 +15,20 @@ import {
 import { AdjustModal, type AdjustContext } from './components/AdjustModal';
 import { CompareModal } from './components/CompareModal';
 import { ConfirmMutationModal } from './components/ConfirmMutationModal';
+import {
+  DailySoAdjustModal,
+  type DailySoAdjustContext,
+  type DailySoAdjustSubmitPayload,
+} from './components/DailySoAdjustModal';
+import { DailySoView } from './components/DailySoView';
 import { FolderSettingsModal } from './components/FolderSettingsModal';
 import { ItemRowCard } from './components/ItemRowCard';
 import { SignedOutScreen } from './components/SignedOutScreen';
 import { SjModal } from './components/SjModal';
 import { clearAccessToken, googleSignIn, initAuth, logout } from './lib/auth';
+import { appendArfiFindingRow } from './services/arfiService';
 import { DEFAULT_ROOT_CONFIG, WorkspaceAuthError } from './services/config';
+import { updateDailySoCells } from './services/dailySoService';
 import { getPeriodAndStores } from './services/driveService';
 import {
   adjustSheetRow,
@@ -33,6 +41,7 @@ import type {
   CheckGroup,
   CompareRow,
   CompareSheetData,
+  DailySoTabData,
   FilterMode,
   MonthOption,
   ParsedSheetTab,
@@ -52,6 +61,15 @@ const EMPTY_TAB = (sheetName: string): ParsedSheetTab => ({
   groups: [],
   dates: [],
 });
+
+const EMPTY_DAILY_SO: DailySoTabData = {
+  found: false,
+  sheetName: 'Daily - SO',
+  items: [],
+  anomalies: [],
+  categories: [],
+  availableDays: [],
+};
 
 function loadSavedFolderConfig(): RootFolderConfig {
   try {
@@ -86,6 +104,10 @@ export default function App() {
   const [selectedYear, setSelectedYear] = useState('');
   const [selectedMonth, setSelectedMonth] = useState(0);
   const [stores, setStores] = useState<StoreEntry[]>([]);
+  const [findingFile, setFindingFile] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
   const [periodLoading, setPeriodLoading] = useState(false);
   const [periodError, setPeriodError] = useState<string | null>(null);
   const [periodWarning, setPeriodWarning] = useState('');
@@ -107,6 +129,7 @@ export default function App() {
   const [processTab, setProcessTab] = useState<ParsedSheetTab>(
     EMPTY_TAB('Process - Management')
   );
+  const [dailySo, setDailySo] = useState<DailySoTabData>(EMPTY_DAILY_SO);
 
   const [imgCache, setImgCache] = useState<Record<string, string[]>>({});
   const [compareCache, setCompareCache] = useState<
@@ -131,6 +154,8 @@ export default function App() {
     error: null,
   });
   const [adjustCtx, setAdjustCtx] = useState<AdjustContext | null>(null);
+  const [dailySoAdjustCtx, setDailySoAdjustCtx] =
+    useState<DailySoAdjustContext | null>(null);
   const [confirmation, setConfirmation] =
     useState<PendingMutationConfirmation | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -176,6 +201,7 @@ export default function App() {
         if (!res.success) {
           setPeriodError(res.error || 'Gagal memuat folder Drive.');
           setStores([]);
+          setFindingFile(null);
           return;
         }
         setYears(res.years);
@@ -183,6 +209,7 @@ export default function App() {
         setSelectedYear(res.selectedYear);
         setSelectedMonth(res.selectedMonth);
         setStores(res.stores);
+        setFindingFile(res.findingFile || null);
         setPeriodWarning(res.warning || '');
       } catch (err) {
         if (!handleWorkspaceError(err)) {
@@ -247,9 +274,11 @@ export default function App() {
     setNeedsAuth(true);
     setSsId('');
     setStores([]);
+    setFindingFile(null);
     setIntito(EMPTY_TAB('In, TITO'));
     setWaste(EMPTY_TAB('Waste - Management'));
     setProcessTab(EMPTY_TAB('Process - Management'));
+    setDailySo(EMPTY_DAILY_SO);
   };
 
   const handleSaveFolderConfig = (next: RootFolderConfig) => {
@@ -263,6 +292,7 @@ export default function App() {
     setIntito(EMPTY_TAB('In, TITO'));
     setWaste(EMPTY_TAB('Waste - Management'));
     setProcessTab(EMPTY_TAB('Process - Management'));
+    setDailySo(EMPTY_DAILY_SO);
     if (token) {
       fetchPeriods(token, '', 0, next);
     }
@@ -283,12 +313,14 @@ export default function App() {
         setIntito(EMPTY_TAB('In, TITO'));
         setWaste(EMPTY_TAB('Waste - Management'));
         setProcessTab(EMPTY_TAB('Process - Management'));
+        setDailySo(EMPTY_DAILY_SO);
         return;
       }
       setIsGoogleSheet(res.isGoogleSheet);
       setIntito(res.intito);
       setWaste(res.waste);
       setProcessTab(res.process);
+      setDailySo(res.dailySo);
     } catch (err) {
       if (!handleWorkspaceError(err)) {
         setStoreError(
@@ -1035,6 +1067,148 @@ export default function App() {
     });
   };
 
+  const requestDailySoAdjustSubmit = (payload: DailySoAdjustSubmitPayload) => {
+    if (!token) return;
+
+    const details: string[] = [
+      `Store: ${currentStoreName}`,
+      `Item: ${payload.itemName} (Tgl ${payload.day})`,
+    ];
+
+    if (payload.updateStoreSheet) {
+      details.push(
+        `Daily - SO: Utuh = ${payload.utuhVal}, Potong = ${payload.potongVal}${payload.markAdjusted ? ' (#ff9900 + Note ADJUST BY CC)' : ''}`
+      );
+    }
+    if (payload.writeToArfi && findingFile) {
+      details.push(
+        `Master Finding (${payload.targetRegion}): ${payload.findingItem} · ${payload.klasifikasi} · ${payload.status} (${payload.followUp})`
+      );
+    }
+
+    setConfirmation({
+      title: 'Konfirmasi Adjust Daily SO & Master Finding',
+      description:
+        'Terapkan penyesuaian ini ke Google Sheets sesuai pilihan Anda?',
+      details,
+      confirmLabel: 'Simpan & Kirim',
+      tone: 'blue',
+      onConfirm: async () => {
+        try {
+          if (payload.updateStoreSheet) {
+            const storeRes = await updateDailySoCells(
+              {
+                spreadsheetId: ssId,
+                sheetName: dailySo.sheetName || 'Daily - SO',
+                sheetId: dailySo.sheetId,
+                row: payload.row,
+                day: payload.day,
+                utuhVal: payload.utuhVal,
+                potongVal: payload.potongVal,
+                markAdjusted: payload.markAdjusted,
+                comment: payload.comment,
+              },
+              token
+            );
+            if (!storeRes.success) {
+              setConfirmation(null);
+              showToast(storeRes.error || 'Gagal memperbarui Daily - SO.');
+              return;
+            }
+          }
+
+          let arfiMsg = '';
+          if (payload.writeToArfi && findingFile?.id) {
+            const arfiRes = await appendArfiFindingRow(
+              {
+                findingFileId: findingFile.id,
+                targetRegion: payload.targetRegion,
+                year: Number(selectedYear) || new Date().getFullYear(),
+                month: Number(selectedMonth) || new Date().getMonth() + 1,
+                dataDate: payload.dataDate,
+                dateConfirm: payload.dateConfirm,
+                storeName: currentStoreName,
+                klasifikasi: payload.klasifikasi,
+                findingSheet: payload.findingSheet,
+                item: payload.findingItem,
+                status: payload.status,
+                followUp: payload.followUp,
+                evidenceUrl: payload.evidenceUrl,
+              },
+              token
+            );
+            if (!arfiRes.success) {
+              setConfirmation(null);
+              showToast(
+                arfiRes.error || 'Gagal menulis ke Master Daily Finding.'
+              );
+              return;
+            }
+            arfiMsg = ` → Master Finding ${arfiRes.region} baris ${arfiRes.row}`;
+          }
+
+          if (payload.updateStoreSheet) {
+            const nextUtuh =
+              parseFloat(String(payload.utuhVal).replace(',', '.')) || 0;
+            const nextPotong =
+              parseFloat(String(payload.potongVal).replace(',', '.')) || 0;
+
+            setDailySo((prev) => {
+              const nextItems = prev.items.map((it) => {
+                if (it.row !== payload.row) return it;
+                const oldCell = it.days[payload.day];
+                const nextCell = {
+                  day: payload.day,
+                  utuh: nextUtuh,
+                  potong: nextPotong,
+                  total: nextUtuh + nextPotong,
+                  utuhRaw: String(payload.utuhVal),
+                  potongRaw: String(payload.potongVal),
+                  adjustedByCc:
+                    payload.markAdjusted || Boolean(oldCell?.adjustedByCc),
+                  utuhNote: payload.markAdjusted
+                    ? `Cost Control [ADJUST BY CC]: ${payload.comment}`
+                    : oldCell?.utuhNote,
+                  potongNote: payload.markAdjusted
+                    ? `Cost Control [ADJUST BY CC]: ${payload.comment}`
+                    : oldCell?.potongNote,
+                };
+                const nextAnomalies = it.anomalies.filter(
+                  (a) => a.date !== payload.day
+                );
+                return {
+                  ...it,
+                  days: { ...it.days, [payload.day]: nextCell },
+                  anomalies: nextAnomalies,
+                  hasAnomaly: nextAnomalies.length > 0,
+                };
+              });
+
+              return {
+                ...prev,
+                items: nextItems,
+                anomalies: prev.anomalies.filter(
+                  (a) => !(a.row === payload.row && a.date === payload.day)
+                ),
+              };
+            });
+          }
+
+          setConfirmation(null);
+          setDailySoAdjustCtx(null);
+          showToast(`Adjust Daily SO berhasil${arfiMsg}`);
+        } catch (err) {
+          setConfirmation(null);
+          if (!handleWorkspaceError(err)) {
+            showToast(
+              err instanceof Error ? err.message : 'Gagal menyimpan adjust.'
+            );
+          }
+        }
+      },
+    });
+  };
+
   /* =========================================================================
      AUTH GATING VIEWS
      ========================================================================= */
@@ -1103,6 +1277,15 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('DAILY_SO')}
+              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'DAILY_SO' ? 'text-white underline underline-offset-4' : ''
+              }`}
+            >
+              Daily SO
+            </button>
+            <button
+              type="button"
               onClick={() => setSettingsOpen(true)}
               className="hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
@@ -1166,6 +1349,7 @@ export default function App() {
                   setIntito(EMPTY_TAB('In, TITO'));
                   setWaste(EMPTY_TAB('Waste - Management'));
                   setProcessTab(EMPTY_TAB('Process - Management'));
+                  setDailySo(EMPTY_DAILY_SO);
                   if (token) fetchPeriods(token, y, selectedMonth);
                 }}
                 className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-900 outline-none focus:border-blue-500"
@@ -1196,6 +1380,7 @@ export default function App() {
                     setIntito(EMPTY_TAB('In, TITO'));
                     setWaste(EMPTY_TAB('Waste - Management'));
                     setProcessTab(EMPTY_TAB('Process - Management'));
+                    setDailySo(EMPTY_DAILY_SO);
                     if (token) fetchPeriods(token, selectedYear, m);
                   }}
                   className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-900 outline-none focus:border-blue-500"
@@ -1303,14 +1488,20 @@ export default function App() {
         {/* SEGMENTED SHEET TABS & FILTER BAR */}
         {ssId && !storeLoading && !storeError && (
           <>
-            <div className="grid grid-cols-3 gap-1.5 bg-slate-200/80 p-1 rounded-xl">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-slate-200/80 p-1 rounded-xl">
               {(
                 [
-                  ['INTITO', 'In, TITO', countPending(intito)],
-                  ['WASTE', 'Waste', countPending(waste)],
-                  ['PROCESS', 'Process', countPending(processTab)],
+                  ['INTITO', 'In, TITO', countPending(intito), false],
+                  ['WASTE', 'Waste', countPending(waste), false],
+                  ['PROCESS', 'Process', countPending(processTab), false],
+                  [
+                    'DAILY_SO',
+                    'Daily SO',
+                    dailySo.anomalies.length,
+                    dailySo.anomalies.length > 0,
+                  ],
                 ] as const
-              ).map(([key, label, cnt]) => (
+              ).map(([key, label, cnt, isAlertBadge]) => (
                 <button
                   key={key}
                   type="button"
@@ -1327,9 +1518,11 @@ export default function App() {
                   <span>{label}</span>
                   <span
                     className={`font-mono-tabular text-xs px-1.5 py-0.5 rounded-md ${
-                      activeTab === key
-                        ? 'bg-white/20 text-white'
-                        : 'bg-slate-300/70 text-slate-700'
+                      isAlertBadge
+                        ? 'bg-red-600 text-white'
+                        : activeTab === key
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-300/70 text-slate-700'
                     }`}
                   >
                     {cnt}
@@ -1338,85 +1531,89 @@ export default function App() {
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setFilterMode('PENDING')}
-                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
-                    filterMode === 'PENDING'
-                      ? 'bg-[#0b1220] border-[#0b1220] text-white'
-                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  Perlu Dicek
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFilterMode('CAR')}
-                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
-                    filterMode === 'CAR'
-                      ? 'bg-red-600 border-red-600 text-white'
-                      : 'bg-white border-slate-300 text-slate-700 hover:bg-red-50'
-                  }`}
-                >
-                  Anomali CAR{totalCarTab > 0 ? ` (${totalCarTab})` : ''}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFilterMode('ALL')}
-                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
-                    filterMode === 'ALL'
-                      ? 'bg-[#0b1220] border-[#0b1220] text-white'
-                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  Semua
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFilterMode('CLEAR')}
-                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
-                    filterMode === 'CLEAR'
-                      ? 'bg-emerald-600 border-emerald-600 text-white'
-                      : 'bg-white border-slate-300 text-slate-700 hover:bg-emerald-50'
-                  }`}
-                >
-                  Clear
-                </button>
-              </div>
+            {activeTab !== 'DAILY_SO' && (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setFilterMode('PENDING')}
+                      className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                        filterMode === 'PENDING'
+                          ? 'bg-[#0b1220] border-[#0b1220] text-white'
+                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      Perlu Dicek
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFilterMode('CAR')}
+                      className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                        filterMode === 'CAR'
+                          ? 'bg-red-600 border-red-600 text-white'
+                          : 'bg-white border-slate-300 text-slate-700 hover:bg-red-50'
+                      }`}
+                    >
+                      Anomali CAR{totalCarTab > 0 ? ` (${totalCarTab})` : ''}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFilterMode('ALL')}
+                      className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                        filterMode === 'ALL'
+                          ? 'bg-[#0b1220] border-[#0b1220] text-white'
+                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      Semua
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFilterMode('CLEAR')}
+                      className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                        filterMode === 'CLEAR'
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'bg-white border-slate-300 text-slate-700 hover:bg-emerald-50'
+                      }`}
+                    >
+                      Clear
+                    </button>
+                  </div>
 
-              <select
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                aria-label="Filter tanggal"
-                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500"
-              >
-                <option value="ALL">Semua Tgl</option>
-                {curTabData.dates.map((d) => (
-                  <option key={d} value={d}>
-                    Tgl {d}
-                  </option>
-                ))}
-              </select>
-            </div>
+                  <select
+                    value={selectedDate}
+                    onChange={(e) => setSelectedDate(e.target.value)}
+                    aria-label="Filter tanggal"
+                    className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500"
+                  >
+                    <option value="ALL">Semua Tgl</option>
+                    {curTabData.dates.map((d) => (
+                      <option key={d} value={d}>
+                        Tgl {d}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            {curTabData.found && (
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 font-medium">
-                <div className="font-mono-tabular">
-                  Menampilkan <strong>{filteredGroups.length}</strong> grup ·{' '}
-                  <strong>{totalPendingTab}</strong> item belum CLEAR
-                </div>
-                <div
-                  className={`font-semibold ${
-                    totalCarTab > 0 ? 'text-red-700' : 'text-emerald-700'
-                  }`}
-                >
-                  {totalCarTab > 0
-                    ? `${totalCarTab} Anomali CAR terdeteksi`
-                    : 'Bebas Anomali CAR'}
-                </div>
-              </div>
+                {curTabData.found && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 font-medium">
+                    <div className="font-mono-tabular">
+                      Menampilkan <strong>{filteredGroups.length}</strong> grup ·{' '}
+                      <strong>{totalPendingTab}</strong> item belum CLEAR
+                    </div>
+                    <div
+                      className={`font-semibold ${
+                        totalCarTab > 0 ? 'text-red-700' : 'text-emerald-700'
+                      }`}
+                    >
+                      {totalCarTab > 0
+                        ? `${totalCarTab} Anomali CAR terdeteksi`
+                        : 'Bebas Anomali CAR'}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </>
         )}
@@ -1426,8 +1623,9 @@ export default function App() {
           <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
             Pilih store di atas untuk mulai mengecek{' '}
             <strong className="text-slate-800">In, TITO</strong>,{' '}
-            <strong className="text-slate-800">Waste - Management</strong>, dan{' '}
-            <strong className="text-slate-800">Process - Management</strong>.
+            <strong className="text-slate-800">Waste - Management</strong>,{' '}
+            <strong className="text-slate-800">Process - Management</strong>, dan{' '}
+            <strong className="text-slate-800">Daily - SO</strong>.
           </div>
         ) : storeLoading ? (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -1453,6 +1651,16 @@ export default function App() {
               Muat Ulang Store
             </button>
           </div>
+        ) : activeTab === 'DAILY_SO' ? (
+          <DailySoView
+            data={dailySo}
+            year={selectedYear}
+            month={selectedMonth}
+            isGoogleSheet={isGoogleSheet}
+            onOpenAdjust={(item, day, anomaly) =>
+              setDailySoAdjustCtx({ item, day, anomaly })
+            }
+          />
         ) : !curTabData.found ? (
           <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
             Sheet <strong className="text-slate-800">{curTabData.sheetName}</strong>{' '}
@@ -1694,6 +1902,19 @@ export default function App() {
         ctx={adjustCtx}
         onClose={() => setAdjustCtx(null)}
         onRequestSaveAdjust={requestSaveAdjust}
+      />
+
+      <DailySoAdjustModal
+        ctx={dailySoAdjustCtx}
+        storeName={currentStoreName}
+        storeRegion={currentStoreObj?.region || ''}
+        isGoogleSheet={isGoogleSheet}
+        findingFile={findingFile}
+        year={selectedYear}
+        month={selectedMonth}
+        token={token}
+        onClose={() => setDailySoAdjustCtx(null)}
+        onRequestSubmit={requestDailySoAdjustSubmit}
       />
 
       <FolderSettingsModal

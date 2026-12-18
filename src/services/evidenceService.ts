@@ -3,12 +3,14 @@ import type {
   CheckItem,
   CompareRow,
   CompareSheetData,
+  DailySoTabData,
   ParsedSheetTab,
   QuickFix,
   SheetColsMap,
   StoreCheckDataResult,
 } from '../types/mcu';
 import { fetchWorkspaceJson } from './config';
+import { parseDailySoTab } from './dailySoService';
 import {
   loadStoreWorkbook,
   type SheetDataModel,
@@ -23,6 +25,7 @@ export function cleanItemNameCAR(name: string): string {
   if (!name) return '';
   return String(name)
     .toLowerCase()
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .replace(/\(.*?\)/g, '')
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -92,9 +95,7 @@ function findSheetByNames(
 
 function buildMasterUOMFromSO(wb: WorkbookModel): Record<string, string> {
   const masterUOM: Record<string, string> = {};
-  const soSheet = wb.sheets.find(
-    (s) => s.name.trim().toUpperCase() === 'DAILY SO'
-  );
+  const soSheet = findSheetByNames(wb, ['DAILY - SO', 'DAILY SO']);
   if (!soSheet || soSheet.lastRow < 3) return masterUOM;
 
   for (let i = 2; i < soSheet.values.length; i++) {
@@ -1478,6 +1479,15 @@ function parseProcessSheet(wb: WorkbookModel): ParsedSheetTab {
    5. PUBLIC ENTRYPOINTS
    ============================================================================ */
 
+const EMPTY_DAILY_SO: DailySoTabData = {
+  found: false,
+  sheetName: 'Daily - SO',
+  items: [],
+  anomalies: [],
+  categories: [],
+  availableDays: [],
+};
+
 export async function getStoreCheckData(
   spreadsheetId: string,
   token: string,
@@ -1490,16 +1500,18 @@ export async function getStoreCheckData(
     const intito = parseInTitoSheet(wb, masterUOM);
     const waste = parseWasteSheet(wb, masterUOM);
     const process = parseProcessSheet(wb);
+    const dailySo = parseDailySoTab(wb);
 
-    if (!intito.found && !waste.found && !process.found) {
+    if (!intito.found && !waste.found && !process.found && !dailySo.found) {
       return {
         success: false,
         isGoogleSheet: wb.isGoogleSheet,
         intito,
         waste,
         process,
+        dailySo,
         error:
-          "Sheet 'In, TITO', 'Waste - Management', maupun 'Process - Management' tidak ditemukan.",
+          "Sheet 'In, TITO', 'Waste - Management', 'Process - Management', maupun 'Daily - SO' tidak ditemukan.",
       };
     }
 
@@ -1509,6 +1521,7 @@ export async function getStoreCheckData(
       intito,
       waste,
       process,
+      dailySo,
     };
   } catch (err: unknown) {
     if (err instanceof Error && err.name === 'WorkspaceAuthError') {
@@ -1521,6 +1534,7 @@ export async function getStoreCheckData(
       intito: { found: false, sheetName: 'In, TITO', cols: {}, groups: [], dates: [] },
       waste: { found: false, sheetName: 'Waste - Management', cols: {}, groups: [], dates: [] },
       process: { found: false, sheetName: 'Process - Management', cols: {}, groups: [], dates: [] },
+      dailySo: EMPTY_DAILY_SO,
       error: `Gagal membaca file store: ${message}`,
     };
   }
