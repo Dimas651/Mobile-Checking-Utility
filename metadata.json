@@ -1,0 +1,6 @@
+{
+  "name": "MCU — Mobile Checking Utility",
+  "description": "Utility pengecekan Evidence In, TITO, Waste Management, dan Process Management dengan deteksi anomali CAR, direct adjust ke Google Sheets, serta komparasi transfer antar store.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

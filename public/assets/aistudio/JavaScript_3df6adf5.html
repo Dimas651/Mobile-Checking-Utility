@@ -1,0 +1,1687 @@
+<script>
+  const state = {
+    years: [],
+    months: [],
+    selectedYear: "",
+    selectedMonth: 0,
+    stores: [],
+    ssId: "",
+    activeTab: "INTITO", // 'INTITO' | 'WASTE' | 'PROCESS'
+    filterMode: "PENDING", // 'PENDING' | 'CAR' | 'ALL' | 'CLEAR'
+    intito: { found: false, sheetName: "In, TITO", cols: {}, groups: [], dates: [] },
+    waste: { found: false, sheetName: "Waste - Management", cols: {}, groups: [], dates: [] },
+    process: { found: false, sheetName: "Process - Management", cols: {}, groups: [], dates: [] },
+    imgCache: {},
+    compareCache: {}
+  };
+
+  let activeModalGroup = null;
+  let activeCompareCtx = null;
+  let activeAdjustCtx = null;
+
+  window.addEventListener("DOMContentLoaded", function() {
+    loadPeriodAndStoreOptions("", 0);
+  });
+
+  function showToast(msg) {
+    const t = document.getElementById("toast");
+    t.textContent = msg;
+    t.style.display = "block";
+    clearTimeout(t._timer);
+    t._timer = setTimeout(function() { t.style.display = "none"; }, 2800);
+  }
+
+  function esc(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function escJsAttr(str) {
+    return esc(
+      String(str == null ? "" : str)
+        .replace(/\\/g, "\\\\")
+        .replace(/'/g, "\\'")
+        .replace(/\r?\n/g, " ")
+    );
+  }
+
+  /* =========================================================================
+     1. PERIODE & DAFTAR STORE
+     ========================================================================= */
+  function loadPeriodAndStoreOptions(year, month) {
+    const storeSel = document.getElementById("storeSelect");
+    const metaEl = document.getElementById("periodMeta");
+    storeSel.innerHTML = '<option value="">Memuat daftar store...</option>';
+    metaEl.textContent = "Memuat folder...";
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res || !res.success) {
+          metaEl.textContent = "Gagal memuat";
+          storeSel.innerHTML = '<option value="">Gagal memuat store</option>';
+          showToast((res && res.error) || "Gagal memuat data folder.");
+          return;
+        }
+
+        state.years = res.years || [];
+        state.months = res.months || [];
+        state.selectedYear = res.selectedYear;
+        state.selectedMonth = res.selectedMonth;
+        state.stores = res.stores || [];
+
+        const yearSel = document.getElementById("yearSelect");
+        yearSel.innerHTML = state.years.map(function(y) {
+          return '<option value="' + esc(y) + '"' + (String(y) === String(state.selectedYear) ? ' selected' : '') + '>' + esc(y) + '</option>';
+        }).join("");
+
+        const monthSel = document.getElementById("monthSelect");
+        monthSel.innerHTML = state.months.map(function(m) {
+          const mark = m.hasData ? "" : " (Kosong)";
+          return '<option value="' + m.value + '"' + (Number(m.value) === Number(state.selectedMonth) ? ' selected' : '') + '>' + esc(m.name + mark) + '</option>';
+        }).join("");
+
+        const mObj = state.months.find(function(x) { return Number(x.value) === Number(state.selectedMonth); });
+        metaEl.textContent = (mObj ? mObj.name : "") + " " + state.selectedYear + " • " + state.stores.length + " Store";
+
+        if (state.stores.length === 0) {
+          storeSel.innerHTML = '<option value="">Tidak ada file store</option>';
+          return;
+        }
+
+        storeSel.innerHTML = '<option value="">-- Pilih Store (' + state.stores.length + ') --</option>' +
+          state.stores.map(function(s) {
+            const reg = s.region ? ' [' + s.region + ']' : '';
+            return '<option value="' + esc(s.id) + '">' + esc(s.name + reg) + '</option>';
+          }).join("");
+      })
+      .withFailureHandler(function(err) {
+        metaEl.textContent = "Error";
+        showToast("Error: " + err.message);
+      })
+      .getPeriodAndStores(year, month);
+  }
+
+  function onPeriodChange() {
+    const y = document.getElementById("yearSelect").value;
+    const m = Number(document.getElementById("monthSelect").value);
+    state.ssId = "";
+    document.getElementById("sheetTabs").style.display = "none";
+    document.getElementById("filterBar").style.display = "none";
+    document.getElementById("summaryStrip").innerHTML = "";
+    document.getElementById("cardList").innerHTML = '<div class="center-msg">Memuat daftar store periode baru...</div>';
+    loadPeriodAndStoreOptions(y, m);
+  }
+
+  function reloadPeriod() {
+    onPeriodChange();
+  }
+
+  /* =========================================================================
+     2. MUAT DATA STORE (In, TITO | Waste | Process)
+     ========================================================================= */
+  function loadStoreSheet() {
+    const ssId = document.getElementById("storeSelect").value;
+    state.ssId = ssId;
+    if (!ssId) return;
+
+    const listEl = document.getElementById("cardList");
+    listEl.innerHTML = '<div class="center-msg">⏳ Membaca <b>In, TITO</b>, <b>Waste</b>, &amp; <b>Process</b> + Validasi CAR...</div>';
+    document.getElementById("sheetTabs").style.display = "none";
+    document.getElementById("filterBar").style.display = "none";
+    document.getElementById("summaryStrip").innerHTML = "";
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res || !res.success) {
+          listEl.innerHTML = '<div class="center-msg" style="color:#dc2626;">⚠️ ' + esc((res && res.error) || "Gagal membaca store.") + '</div>';
+          return;
+        }
+
+        state.intito = res.intito || { found: false, groups: [], dates: [] };
+        state.waste = res.waste || { found: false, groups: [], dates: [] };
+        state.process = res.process || { found: false, groups: [], dates: [] };
+
+        document.getElementById("sheetTabs").style.display = "grid";
+        document.getElementById("filterBar").style.display = "flex";
+
+        updateTabBadges();
+        populateDateDropdown();
+        renderCards();
+      })
+      .withFailureHandler(function(err) {
+        listEl.innerHTML = '<div class="center-msg" style="color:#dc2626;">Error koneksi: ' + esc(err.message) + '</div>';
+      })
+      .getStoreCheckData(ssId);
+  }
+
+  function getTabData(tabKey) {
+    if (tabKey === "WASTE") return state.waste;
+    if (tabKey === "PROCESS") return state.process;
+    return state.intito;
+  }
+
+  function countPendingItems(tabData) {
+    let cnt = 0;
+    (tabData.groups || []).forEach(function(g) {
+      g.items.forEach(function(it) {
+        if (it.status !== "CLEAR" && it.status !== "ADJUST BY CC") cnt++;
+      });
+    });
+    return cnt;
+  }
+
+  function countCarItems(tabData) {
+    let cnt = 0;
+    (tabData.groups || []).forEach(function(g) {
+      g.items.forEach(function(it) {
+        if (it.hasCarAnomaly && it.status !== "CLEAR" && it.status !== "ADJUST BY CC") cnt++;
+      });
+    });
+    return cnt;
+  }
+
+  function updateTabBadges() {
+    document.getElementById("cntIntito").textContent = countPendingItems(state.intito);
+    document.getElementById("cntWaste").textContent = countPendingItems(state.waste);
+    document.getElementById("cntProcess").textContent = countPendingItems(state.process);
+
+    const curData = getTabData(state.activeTab);
+    const carCnt = countCarItems(curData);
+    document.getElementById("cntCarChip").textContent = carCnt > 0 ? "(" + carCnt + ")" : "";
+  }
+
+  function switchSheetTab(tabKey) {
+    state.activeTab = tabKey;
+    document.getElementById("stabIntito").classList.toggle("active", tabKey === "INTITO");
+    document.getElementById("stabWaste").classList.toggle("active", tabKey === "WASTE");
+    document.getElementById("stabProcess").classList.toggle("active", tabKey === "PROCESS");
+
+    updateTabBadges();
+    populateDateDropdown();
+    renderCards();
+  }
+
+  function setFilter(mode) {
+    state.filterMode = mode;
+    document.getElementById("chipPending").classList.toggle("active", mode === "PENDING");
+    document.getElementById("chipCar").classList.toggle("active", mode === "CAR");
+    document.getElementById("chipAll").classList.toggle("active", mode === "ALL");
+    document.getElementById("chipClear").classList.toggle("active", mode === "CLEAR");
+    renderCards();
+  }
+
+  function populateDateDropdown() {
+    const curData = getTabData(state.activeTab);
+    const sel = document.getElementById("dateSelect");
+    const prev = sel.value;
+    const dates = curData.dates || [];
+    sel.innerHTML = '<option value="ALL">Semua Tgl</option>' +
+      dates.map(function(d) {
+        return '<option value="' + esc(d) + '">Tgl ' + esc(d) + '</option>';
+      }).join("");
+    if (dates.indexOf(prev) > -1) sel.value = prev;
+  }
+
+  /* =========================================================================
+     3. RENDER KARTU ITEM (In, TITO | Waste | Process)
+     ========================================================================= */
+  function renderCards() {
+    const tab = state.activeTab;
+    const curData = getTabData(tab);
+    const listEl = document.getElementById("cardList");
+    const sumEl = document.getElementById("summaryStrip");
+    const selectedDate = document.getElementById("dateSelect").value;
+
+    if (!curData.found) {
+      sumEl.innerHTML = "";
+      listEl.innerHTML = '<div class="center-msg">Sheet <b>' + esc(curData.sheetName) + '</b> tidak ditemukan di file store ini.</div>';
+      return;
+    }
+
+    const filteredGroups = (curData.groups || []).filter(function(g) {
+      if (selectedDate !== "ALL" && String(g.date) !== String(selectedDate)) return false;
+
+      const activeItems = g.items.filter(function(it) { return it.status !== "ADJUST BY CC"; });
+      if (activeItems.length === 0) return false;
+
+      if (state.filterMode === "PENDING") {
+        return activeItems.some(function(it) { return it.status !== "CLEAR"; });
+      }
+      if (state.filterMode === "CAR") {
+        return activeItems.some(function(it) { return it.hasCarAnomaly && it.status !== "CLEAR"; });
+      }
+      if (state.filterMode === "CLEAR") {
+        return activeItems.every(function(it) { return it.status === "CLEAR"; });
+      }
+      return true;
+    });
+
+    const totalPending = countPendingItems(curData);
+    const totalCar = countCarItems(curData);
+    sumEl.innerHTML =
+      '<span>Menampilkan <b>' + filteredGroups.length + '</b> grup • <b>' + totalPending + '</b> item belum CLEAR</span>' +
+      (totalCar > 0 ? '<span style="color:#dc2626;">🚨 ' + totalCar + ' Anomali CAR</span>' : '<span style="color:#16a34a;">✓ Bebas Anomali CAR</span>');
+
+    if (filteredGroups.length === 0) {
+      listEl.innerHTML = '<div class="center-msg">Tidak ada transaksi pada filter ini.</div>';
+      return;
+    }
+
+    listEl.innerHTML = filteredGroups.map(function(g) {
+      const visibleItems = g.items.filter(function(it) {
+        if (it.status === "ADJUST BY CC") return false;
+        if (state.filterMode === "CAR") return it.hasCarAnomaly && it.status !== "CLEAR";
+        return true;
+      });
+
+      const isAllClear = visibleItems.length > 0 && visibleItems.every(function(it) { return it.status === "CLEAR"; });
+      const hasTbc = visibleItems.some(function(it) { return it.status === "TO BE CONFIRM" || it.status === "NOT CLEAR"; });
+      const hasCar = visibleItems.some(function(it) { return it.hasCarAnomaly; });
+
+      let cardCls = "tx-card";
+      if (isAllClear) cardCls += " all-clear";
+      else if (hasCar) cardCls += " has-car";
+      else if (hasTbc) cardCls += " has-tbc";
+
+      const isTransfer = /TRANSFER|TI|TO/i.test(g.kategori);
+      const katBadgeCls = tab === "PROCESS" ? "badge kat-proc" : (isTransfer ? "badge kat-transfer" : "badge");
+
+      const statusBadge = isAllClear
+        ? '<span class="badge status-clear">✅ CLEAR</span>'
+        : hasCar
+          ? '<span class="badge car-badge">🚨 CAR ANOMALY</span>'
+          : hasTbc
+            ? '<span class="badge status-tbc">⚠️ FOLLOW UP</span>'
+            : '<span class="badge status-pending">⏳ BELUM CEK</span>';
+
+      const subHeader = (tab === "INTITO" && g.store)
+        ? '<div class="store-origin">🏪 ' + esc(g.store) + '</div>'
+        : (tab === "WASTE" && (g.remark || g.info))
+          ? '<div class="waste-meta">📝 ' + esc([g.remark, g.info].filter(Boolean).join(" • ")) + '</div>'
+          : "";
+
+      const itemsHtml = visibleItems.map(function(it, idx) {
+        return buildItemRowHtml(tab, it, idx + 1);
+      }).join("");
+
+      let footBtns = "";
+      const safeGid = escJsAttr(g.groupId);
+      if (tab === "INTITO" || tab === "WASTE") {
+        const hasImg = g.imgUrl && g.imgUrl.indexOf("http") === 0;
+        const sjLabel = tab === "WASTE" ? "🖼️ Foto Waste" : "🖼️ Surat Jalan";
+        footBtns += '<button type="button" class="btn btn-sj ' + (hasImg ? '' : 'no-link') + '" onclick="openSjModal(\'' + tab + '\',\'' + safeGid + '\')">' +
+          (hasImg ? sjLabel : '⚠️ Tanpa Foto') + '</button>';
+
+        if (tab === "INTITO" && isTransfer && g.store) {
+          footBtns += '<button type="button" class="btn btn-compare" onclick="openCompareModal(\'' + safeGid + '\')">🔄 Compare ' + esc(g.store) + '</button>';
+        }
+      }
+
+      if (!isAllClear) {
+        footBtns += '<button type="button" class="btn btn-clear" onclick="clearWholeGroup(\'' + tab + '\',\'' + safeGid + '\')">✅ CLEAR Grup</button>';
+      }
+
+      return '<div class="' + cardCls + '">' +
+        '<div class="card-head">' +
+          '<div class="badge-row">' +
+            '<span class="badge date">Tgl ' + esc(g.date || "-") + '</span>' +
+            '<span class="' + katBadgeCls + '">' + esc(g.kategori) + '</span>' +
+            statusBadge +
+          '</div>' +
+        '</div>' +
+        subHeader +
+        '<div class="item-list">' + itemsHtml + '</div>' +
+        (footBtns ? '<div class="card-actions">' + footBtns + '</div>' : '') +
+      '</div>';
+    }).join("");
+  }
+
+  function buildItemRowHtml(tab, it, num) {
+    const st = String(it.status || "").toUpperCase();
+    const boxId = "tbcBox_" + tab + "_" + it.row;
+    const inpId = "tbcInp_" + tab + "_" + it.row;
+
+    let detailHtml = "";
+    if (tab === "PROCESS") {
+      const qIn = parseFloat(it.qtyIn) || 0;
+      const qOut = parseFloat(it.qtyOut) || 0;
+      let rendTag = "";
+      if (qIn > 0 && qOut > 0) {
+        const uIn = String(it.uomIn || "").toLowerCase();
+        const uOut = String(it.uomOut || "").toLowerCase();
+        let ratio = null;
+        if (uIn === uOut) ratio = (qOut / qIn) * 100;
+        else if ((uIn === "gram" || uIn === "ml") && (uOut === "kg" || uOut === "liter")) ratio = ((qOut * 1000) / qIn) * 100;
+        else if ((uIn === "kg" || uIn === "liter") && (uOut === "gram" || uOut === "ml")) ratio = (qOut / (qIn * 1000)) * 100;
+        if (ratio !== null && isFinite(ratio)) {
+          rendTag = '<span class="proc-rend">Rendemen ' + ratio.toFixed(0) + '%</span>';
+        }
+      }
+
+      detailHtml = '<div class="proc-flow">' +
+        '<span class="proc-in">In: ' + esc(it.qtyIn || "0") + ' ' + esc(it.uomIn || "-") + '</span>' +
+        '<span>➔</span>' +
+        '<span class="proc-out ' + (qOut <= 0 ? 'is-zero' : '') + '">Hasil: ' + esc(it.qtyOut || "0") + ' ' + esc(it.uomOut || "-") + '</span>' +
+        rendTag +
+      '</div>';
+    } else {
+      detailHtml = '<div class="item-qty">' + esc(it.qty) + ' ' + esc(it.uom) + '</div>';
+    }
+
+    let carBoxHtml = "";
+    if (it.carIssues && it.carIssues.length > 0) {
+      carBoxHtml = '<div class="car-warn-box">' +
+        '<div class="car-warn-title">🚨 Deteksi CAR:</div>' +
+        it.carIssues.map(function(msg) { return '<div>• ' + esc(msg) + '</div>'; }).join("") +
+      '</div>';
+    }
+
+    const commentNoteHtml = it.comment
+      ? '<div class="item-comment-note">💬 ' + esc(it.comment) + '</div>'
+      : '';
+
+    const quickChips = (tab === "PROCESS")
+      ? ["Hasil QTY belum diisi", "Salah UOM Input / Hasil", "Bahan baku tidak sesuai SOP"]
+      : ["Foto SJ kurang jelas / buram", "Store lawan belum input TITO", "Salah UOM / QTY tidak sesuai"];
+
+    const chipsHtml = quickChips.map(function(txt) {
+      return '<button type="button" class="tbc-chip" onclick="pickQuickComment(\'' + tab + '\',' + it.row + ',\'' + escJsAttr(txt) + '\')">+ ' + esc(txt) + '</button>';
+    }).join("");
+
+    return '<div class="item-row">' +
+      '<div class="item-top">' +
+        '<div class="item-info">' +
+          '<div class="item-name">' + num + '. ' + esc(it.item) + '</div>' +
+          detailHtml +
+          carBoxHtml +
+          commentNoteHtml +
+        '</div>' +
+        '<div class="status-actions">' +
+          '<button type="button" class="st-opt-btn opt-clear ' + (st === 'CLEAR' ? 'active' : '') + '" onclick="setItemStatus(\'' + tab + '\',' + it.row + ',\'CLEAR\',\'\')">✅ Clear</button>' +
+          '<button type="button" class="st-opt-btn opt-tbc ' + (st === 'TO BE CONFIRM' ? 'active' : '') + '" onclick="toggleTbcBox(\'' + tab + '\',' + it.row + ')">⚠️ Confirm</button>' +
+          '<button type="button" class="st-opt-btn opt-nc ' + (st === 'NOT CLEAR' ? 'active' : '') + '" onclick="setItemStatus(\'' + tab + '\',' + it.row + ',\'NOT CLEAR\',\'\')">❌ Not Clear</button>' +
+          '<button type="button" class="st-opt-btn opt-adj" onclick="openAdjustModal(\'' + tab + '\',' + it.row + ')">🛠️ Adjust</button>' +
+        '</div>' +
+      '</div>' +
+      '<div id="' + boxId + '" class="tbc-inline-box">' +
+        '<div class="tbc-chips">' + chipsHtml + '</div>' +
+        '<div class="tbc-input-row">' +
+          '<input type="text" id="' + inpId + '" class="tbc-input" value="' + esc(it.comment || "") + '" placeholder="Tulis keterangan To Be Confirm...">' +
+          '<button type="button" class="tbc-save-btn" onclick="saveTbcComment(\'' + tab + '\',' + it.row + ')">Simpan</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  /* =========================================================================
+     4. UPDATE STATUS ITEM (CLEAR / TO BE CONFIRM / NOT CLEAR)
+     ========================================================================= */
+  function findItemByRow(tab, row) {
+    const tabData = getTabData(tab);
+    for (let i = 0; i < (tabData.groups || []).length; i++) {
+      const g = tabData.groups[i];
+      for (let j = 0; j < g.items.length; j++) {
+        if (Number(g.items[j].row) === Number(row)) {
+          return { group: g, item: g.items[j], tabData: tabData };
+        }
+      }
+    }
+    return null;
+  }
+
+  function toggleTbcBox(tab, row) {
+    const box = document.getElementById("tbcBox_" + tab + "_" + row);
+    if (!box) return;
+    box.classList.toggle("open");
+    if (box.classList.contains("open")) {
+      const inp = document.getElementById("tbcInp_" + tab + "_" + row);
+      if (inp) inp.focus();
+    }
+  }
+
+  function pickQuickComment(tab, row, txt) {
+    const inp = document.getElementById("tbcInp_" + tab + "_" + row);
+    if (!inp) return;
+    const cur = inp.value.trim();
+    if (!cur) inp.value = txt;
+    else if (cur.indexOf(txt) === -1) inp.value = cur + "; " + txt;
+    inp.focus();
+  }
+
+  function saveTbcComment(tab, row) {
+    const inp = document.getElementById("tbcInp_" + tab + "_" + row);
+    const comment = inp ? inp.value.trim() : "";
+    setItemStatus(tab, row, "TO BE CONFIRM", comment);
+  }
+
+  function setItemStatus(tab, row, newStatus, commentText) {
+    const found = findItemByRow(tab, row);
+    if (!found) return;
+
+    const indCol = (found.tabData.cols && found.tabData.cols.ind) || 8;
+    showToast("⏳ Menyimpan " + newStatus + "...");
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res || !res.success) {
+          showToast("⚠️ " + ((res && res.error) || "Gagal menyimpan status."));
+          return;
+        }
+        found.item.status = newStatus;
+        found.item.comment = (newStatus === "CLEAR") ? "" : (commentText || found.item.comment || "");
+        updateTabBadges();
+        renderCards();
+        if (activeModalGroup && activeModalGroup.tab === tab) {
+          renderSplitBottomItems();
+        }
+        showToast("✅ Tersimpan: " + newStatus);
+      })
+      .withFailureHandler(function(err) {
+        showToast("Error: " + err.message);
+      })
+      .updateItemIndicators(state.ssId, found.tabData.sheetName, indCol, [
+        { row: row, status: newStatus, comment: commentText }
+      ]);
+  }
+
+  function clearWholeGroup(tab, groupId) {
+    const tabData = getTabData(tab);
+    const g = (tabData.groups || []).find(function(x) { return x.groupId === groupId; });
+    if (!g) return;
+
+    const targets = g.items.filter(function(it) {
+      return it.status !== "CLEAR" && it.status !== "ADJUST BY CC";
+    });
+    if (targets.length === 0) return;
+
+    const indCol = (tabData.cols && tabData.cols.ind) || 8;
+    const updates = targets.map(function(it) { return { row: it.row, status: "CLEAR", comment: "" }; });
+
+    showToast("⏳ Menyimpan CLEAR (" + updates.length + " item)...");
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res || !res.success) {
+          showToast("⚠️ " + ((res && res.error) || "Gagal CLEAR grup."));
+          return;
+        }
+        targets.forEach(function(it) {
+          it.status = "CLEAR";
+          it.comment = "";
+        });
+        updateTabBadges();
+        renderCards();
+        if (activeModalGroup && activeModalGroup.group.groupId === groupId) {
+          closeModal();
+        }
+        showToast("✅ Grup ditandai CLEAR");
+      })
+      .withFailureHandler(function(err) {
+        showToast("Error: " + err.message);
+      })
+      .updateItemIndicators(state.ssId, tabData.sheetName, indCol, updates);
+  }
+
+  /* =========================================================================
+     5. DIRECT ADJUST MODAL -> OTOMATIS SET COLOR INDICATOR = ADJUST BY CC
+        (Mendukung Adjust dari List Utama maupun dari Modal Compare 2 Store)
+     ========================================================================= */
+  function openAdjustModal(tab, row, compareOptions) {
+    let targetSsId = state.ssId;
+    let targetSheetName = "";
+    let targetCols = {};
+    let it = null;
+    let storeTitle = "";
+
+    if (compareOptions && compareOptions.isOpponent) {
+      const opp = compareOptions.opp;
+      const m = compareOptions.match;
+      targetSsId = opp.id;
+      targetSheetName = "In, TITO";
+      targetCols = { date: 1, kat: 2, store: 3, item: 4, uom: 5, qty: 6, link: 7, ind: compareOptions.oppIndCol || 8 };
+      it = m;
+      storeTitle = opp.name + " • ";
+    } else {
+      const found = findItemByRow(tab, row);
+      if (!found) return;
+      targetSheetName = found.tabData.sheetName;
+      targetCols = found.tabData.cols;
+      it = found.item;
+      if (compareOptions && compareOptions.currentStoreName) {
+        storeTitle = compareOptions.currentStoreName + " • ";
+      }
+    }
+
+    activeAdjustCtx = {
+      tab: tab,
+      row: row,
+      item: it,
+      spreadsheetId: targetSsId,
+      sheetName: targetSheetName,
+      cols: targetCols,
+      compareMeta: compareOptions || null
+    };
+
+    document.getElementById("adjSheetLabel").textContent = storeTitle + targetSheetName.toUpperCase() + " • BARIS " + row;
+    document.getElementById("adjTitle").textContent = it.item + " (Tgl " + (it.date || "-") + ")";
+
+    const carNotice = document.getElementById("adjCarNotice");
+    let noticeHtml = "";
+
+    // Jika dibuka dari Compare Modal dan kedua store ada, tampilkan switcher pindah store yang mau di-adjust
+    if (compareOptions && compareOptions.hasOpponent && compareOptions.itemIdx !== undefined) {
+      const isOppActive = !!compareOptions.isOpponent;
+      noticeHtml +=
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;padding-bottom:8px;border-bottom:1px dashed #cbd5e1;">' +
+          '<span style="font-size:11px;font-weight:800;color:#1e293b;">Target Store Adjust:</span>' +
+          '<div style="display:flex;gap:5px;">' +
+            '<button type="button" onclick="openCompareItemAdjust(' + compareOptions.itemIdx + ', \'CURRENT\')" style="padding:4px 8px;border-radius:6px;font-size:11px;font-weight:800;cursor:pointer;border:1.5px solid #2563eb;background:' + (!isOppActive ? '#2563eb' : '#fff') + ';color:' + (!isOppActive ? '#fff' : '#2563eb') + ';">' + esc(compareOptions.currentStoreName) + '</button>' +
+            '<button type="button" onclick="openCompareItemAdjust(' + compareOptions.itemIdx + ', \'OPPONENT\')" style="padding:4px 8px;border-radius:6px;font-size:11px;font-weight:800;cursor:pointer;border:1.5px solid #2563eb;background:' + (isOppActive ? '#2563eb' : '#fff') + ';color:' + (isOppActive ? '#fff' : '#2563eb') + ';">' + esc(compareOptions.opp.name) + '</button>' +
+          '</div>' +
+        '</div>';
+    }
+
+    if (it.carIssues && it.carIssues.length > 0) {
+      const fixBtns = (it.quickFixes || []).map(function(fx) {
+        return '<button type="button" class="adj-fix-btn" onclick="applyQuickFix(\'' + escJsAttr(fx.field) + '\',\'' + escJsAttr(fx.value) + '\')">⚡ ' + esc(fx.label) + '</button>';
+      }).join("");
+
+      noticeHtml +=
+        '<div class="car-warn-title">🚨 Temuan Anomali CAR:</div>' +
+        it.carIssues.map(function(m) { return '<div>• ' + esc(m) + '</div>'; }).join("") +
+        (fixBtns ? '<div class="adj-fix-bar">' + fixBtns + '</div>' : '');
+    } else if (compareOptions && compareOptions.diffSummary) {
+      noticeHtml += '<div style="font-size:11.5px;font-weight:700;color:#92400e;">ℹ️ ' + esc(compareOptions.diffSummary) + '</div>';
+    }
+
+    if (noticeHtml) {
+      carNotice.innerHTML = noticeHtml;
+      carNotice.style.display = "block";
+    } else {
+      carNotice.style.display = "none";
+    }
+
+    let formHtml = "";
+    if (tab === "PROCESS") {
+      formHtml =
+        '<div class="field">' +
+          '<label>KATEGORI PROSES</label>' +
+          '<input type="text" id="adj_kategori" value="' + esc(it.kategori) + '">' +
+        '</div>' +
+        '<div class="field" style="margin-top:8px;">' +
+          '<label>ITEM BAHAN BAKU</label>' +
+          '<input type="text" id="adj_item" value="' + esc(it.item) + '">' +
+        '</div>' +
+        '<div class="adj-grid-2">' +
+          '<div class="field"><label>UOM INPUT</label><input type="text" id="adj_uomIn" value="' + esc(it.uomIn) + '"></div>' +
+          '<div class="field"><label>PROCESS QTY (INPUT)</label><input type="number" step="any" id="adj_qtyIn" value="' + esc(it.qtyIn) + '"></div>' +
+        '</div>' +
+        '<div class="adj-grid-2">' +
+          '<div class="field"><label>UOM HASIL</label><input type="text" id="adj_uomOut" value="' + esc(it.uomOut) + '"></div>' +
+          '<div class="field"><label>HASIL QTY (OUTPUT)</label><input type="number" step="any" id="adj_qtyOut" value="' + esc(it.qtyOut) + '"></div>' +
+        '</div>';
+    } else if (tab === "WASTE") {
+      formHtml =
+        '<div class="field">' +
+          '<label>KATEGORI WASTE</label>' +
+          '<input type="text" id="adj_kategori" value="' + esc(it.kategori) + '">' +
+        '</div>' +
+        '<div class="field" style="margin-top:8px;">' +
+          '<label>NAMA ITEM</label>' +
+          '<input type="text" id="adj_item" value="' + esc(it.item) + '">' +
+        '</div>' +
+        '<div class="adj-grid-2">' +
+          '<div class="field"><label>UOM</label><input type="text" id="adj_uom" value="' + esc(it.uom) + '"></div>' +
+          '<div class="field"><label>QTY</label><input type="number" step="any" id="adj_qty" value="' + esc(it.qty) + '"></div>' +
+        '</div>' +
+        '<div class="field" style="margin-top:8px;">' +
+          '<label>REMARK</label>' +
+          '<input type="text" id="adj_remark" value="' + esc(it.remark || "") + '">' +
+        '</div>';
+    } else {
+      formHtml =
+        '<div class="adj-grid-2" style="margin-top:0;">' +
+          '<div class="field"><label>KATEGORI</label><input type="text" id="adj_kategori" value="' + esc(it.kategori) + '"></div>' +
+          '<div class="field"><label>STORE ASAL / TUJUAN</label><input type="text" id="adj_store" value="' + esc(it.store || "") + '"></div>' +
+        '</div>' +
+        '<div class="field" style="margin-top:8px;">' +
+          '<label>NAMA ITEM</label>' +
+          '<input type="text" id="adj_item" value="' + esc(it.item) + '">' +
+        '</div>' +
+        '<div class="adj-grid-2">' +
+          '<div class="field"><label>UOM</label><input type="text" id="adj_uom" value="' + esc(it.uom) + '"></div>' +
+          '<div class="field"><label>QTY</label><input type="number" step="any" id="adj_qty" value="' + esc(it.qty) + '"></div>' +
+        '</div>';
+    }
+
+    document.getElementById("adjFormBody").innerHTML = formHtml;
+
+    const adjChips = [
+      "Revisi QTY sesuai Surat Jalan",
+      "Koreksi UOM sesuai Master SO",
+      "Samakan QTY Transfer dengan store lawan",
+      "Sesuaikan nama item"
+    ];
+    document.getElementById("adjQuickChips").innerHTML = adjChips.map(function(c) {
+      return '<button type="button" class="tbc-chip" onclick="pickAdjChip(\'' + escJsAttr(c) + '\')">+ ' + esc(c) + '</button>';
+    }).join("");
+    document.getElementById("adjCommentInput").value = (it.carIssues && it.carIssues[0])
+      ? it.carIssues[0]
+      : ((compareOptions && compareOptions.diffSummary) || "");
+
+    const btn = document.getElementById("btnSubmitAdjust");
+    btn.disabled = false;
+    btn.textContent = "💾 Simpan & Set ADJUST BY CC";
+
+    const adjModalEl = document.getElementById("adjModal");
+    adjModalEl.style.zIndex = "260"; // Pastikan selalu tampil di atas modal Compare / SJ
+    adjModalEl.classList.add("open");
+  }
+
+  function applyQuickFix(fieldKey, val) {
+    const el = document.getElementById("adj_" + fieldKey);
+    if (el) {
+      el.value = val;
+      el.style.background = "#eff6ff";
+      showToast("⚡ Diubah ke: " + val);
+    }
+  }
+
+  function pickAdjChip(txt) {
+    const inp = document.getElementById("adjCommentInput");
+    if (inp) inp.value = txt;
+  }
+
+  function closeAdjustModal() {
+    document.getElementById("adjModal").classList.remove("open");
+    activeAdjustCtx = null;
+  }
+
+  function submitAdjustRow() {
+    if (!activeAdjustCtx) return;
+    const ctx = activeAdjustCtx;
+    const tab = ctx.tab;
+    const fields = {};
+
+    if (tab === "PROCESS") {
+      fields.kategori = document.getElementById("adj_kategori").value;
+      fields.item = document.getElementById("adj_item").value;
+      fields.uomIn = document.getElementById("adj_uomIn").value;
+      fields.qtyIn = document.getElementById("adj_qtyIn").value;
+      fields.uomOut = document.getElementById("adj_uomOut").value;
+      fields.qtyOut = document.getElementById("adj_qtyOut").value;
+    } else if (tab === "WASTE") {
+      fields.kategori = document.getElementById("adj_kategori").value;
+      fields.item = document.getElementById("adj_item").value;
+      fields.uom = document.getElementById("adj_uom").value;
+      fields.qty = document.getElementById("adj_qty").value;
+      fields.remark = document.getElementById("adj_remark").value;
+    } else {
+      fields.kategori = document.getElementById("adj_kategori").value;
+      fields.store = document.getElementById("adj_store").value;
+      fields.item = document.getElementById("adj_item").value;
+      fields.uom = document.getElementById("adj_uom").value;
+      fields.qty = document.getElementById("adj_qty").value;
+    }
+
+    const comment = document.getElementById("adjCommentInput").value.trim();
+    const btn = document.getElementById("btnSubmitAdjust");
+    btn.disabled = true;
+    btn.textContent = "⏳ Menyimpan ke Sheet...";
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res || !res.success) {
+          btn.disabled = false;
+          btn.textContent = "💾 Simpan & Set ADJUST BY CC";
+          showToast("⚠️ " + ((res && res.error) || "Gagal menyimpan adjust."));
+          return;
+        }
+
+        // Perbarui data item di state lokal
+        ctx.item.status = "ADJUST BY CC";
+        if (fields.item !== undefined) ctx.item.item = fields.item;
+        if (fields.uom !== undefined) ctx.item.uom = fields.uom;
+        if (fields.qty !== undefined) ctx.item.qty = fields.qty;
+        if (fields.kategori !== undefined) ctx.item.kategori = fields.kategori;
+        if (fields.store !== undefined) ctx.item.store = fields.store;
+        if (comment) ctx.item.comment = comment;
+
+        closeAdjustModal();
+        updateTabBadges();
+        renderCards();
+
+        if (activeModalGroup && activeModalGroup.tab === tab) {
+          renderSplitBottomItems();
+        }
+        if (activeCompareCtx) {
+          const cmp = activeCompareCtx;
+          renderCompareResult(cmp.group, cmp.currentStoreName, cmp.opp, state.compareCache[cmp.opp.id]);
+        }
+        showToast("✅ Berhasil Adjust & Set ADJUST BY CC");
+      })
+      .withFailureHandler(function(err) {
+        btn.disabled = false;
+        btn.textContent = "💾 Simpan & Set ADJUST BY CC";
+        showToast("Error: " + err.message);
+      })
+      .adjustSheetRow({
+        spreadsheetId: ctx.spreadsheetId,
+        sheetName: ctx.sheetName,
+        row: ctx.row,
+        cols: ctx.cols,
+        fields: fields,
+        comment: comment
+      });
+  }
+
+  /* =========================================================================
+     6. MODAL SPLIT-SCREEN SURAT JALAN / EVIDENCE
+     ========================================================================= */
+  function openSjModal(tab, groupId) {
+    const tabData = getTabData(tab);
+    const g = (tabData.groups || []).find(function(x) { return x.groupId === groupId; });
+    if (!g) return;
+
+    activeModalGroup = { tab: tab, group: g };
+    document.getElementById("modalTitle").textContent = "Tgl " + (g.date || "-") + " • " + g.kategori + (g.store ? " (" + g.store + ")" : "");
+    document.getElementById("splitInfo").textContent = tabData.sheetName + " (" + g.items.length + " item)";
+
+    const extBtn = document.getElementById("extLinkBtn");
+    const hasImg = g.imgUrl && g.imgUrl.indexOf("http") === 0;
+    if (hasImg) {
+      extBtn.href = g.imgUrl;
+      extBtn.style.display = "inline-flex";
+    } else {
+      extBtn.style.display = "none";
+    }
+
+    document.getElementById("modalClearBtn").onclick = function() {
+      clearWholeGroup(tab, groupId);
+    };
+
+    const topEl = document.getElementById("splitTop");
+    if (!hasImg) {
+      topEl.innerHTML = '<div style="color:#fca5a5;padding:28px 12px;text-align:center;font-weight:700;">⚠️ Store belum mengupload link foto evidence / Surat Jalan.</div>';
+    } else if (state.imgCache[g.imgUrl]) {
+      renderSplitImages(state.imgCache[g.imgUrl]);
+    } else {
+      topEl.innerHTML = '<div style="color:#fff;padding:28px 12px;">⏳ Memuat foto dari Imgur...</div>';
+      google.script.run
+        .withSuccessHandler(function(res) {
+          if (!res || !res.success) {
+            topEl.innerHTML = '<div style="color:#fca5a5;padding:24px 12px;text-align:center;">⚠️ ' + esc((res && res.error) || "Gagal memuat gambar.") + '</div>';
+            return;
+          }
+          state.imgCache[g.imgUrl] = res.images;
+          renderSplitImages(res.images);
+        })
+        .withFailureHandler(function(err) {
+          topEl.innerHTML = '<div style="color:#fca5a5;padding:24px 12px;">Error: ' + esc(err.message) + '</div>';
+        })
+        .resolveImgurPreview(g.imgUrl);
+    }
+
+    renderSplitBottomItems();
+    document.getElementById("sjModal").classList.add("open");
+  }
+
+  function renderSplitImages(urls) {
+    const topEl = document.getElementById("splitTop");
+    topEl.innerHTML = urls.map(function(u) {
+      return '<img src="' + esc(u) + '" class="sj-img" onclick="this.classList.toggle(\'zoomed\')" alt="Evidence">';
+    }).join("");
+  }
+
+  function renderSplitBottomItems() {
+    if (!activeModalGroup) return;
+    const { tab, group } = activeModalGroup;
+    const botEl = document.getElementById("splitBottom");
+    const visible = group.items.filter(function(it) { return it.status !== "ADJUST BY CC"; });
+    botEl.innerHTML = visible.map(function(it, idx) {
+      return buildItemRowHtml(tab, it, idx + 1);
+    }).join("");
+  }
+
+  function toggleSplitSize() {
+    document.getElementById("splitTop").classList.toggle("tall");
+  }
+
+  function closeModal() {
+    document.getElementById("sjModal").classList.remove("open");
+    activeModalGroup = null;
+  }
+
+  /* =========================================================================
+     7. MODAL COMPARE STORE LAWAN (PER-ITEM CLEAR / CONFIRM / ADJUST + BULK)
+     ========================================================================= */
+  function normalizeStoreKey_(name) {
+    return String(name || '')
+      .toUpperCase()
+      .replace(/\(.*?\)/g, ' ')
+      .replace(/\b(STORE|OUTLET|CABANG|CAB|TOKO)\b/g, ' ')
+      .replace(/[^A-Z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function scoreStoreNameMatch_(queryName, candidateName) {
+    const qClean = normalizeStoreKey_(queryName);
+    const cClean = normalizeStoreKey_(candidateName);
+    if (!qClean || !cClean) return 0;
+
+    const qCompact = qClean.replace(/\s+/g, '');
+    const cCompact = cClean.replace(/\s+/g, '');
+
+    // 1. Kecocokan persis (skor tertinggi)
+    if (qCompact === cCompact) return 1000;
+
+    // 2. Kecocokan berbasis kata (membedakan "CIKARANG" vs "MEGA CIKARANG")
+    const qWords = qClean.split(' ');
+    const cWords = cClean.split(' ');
+    let shared = 0;
+    qWords.forEach(function(w) {
+      if (cWords.indexOf(w) > -1) shared++;
+    });
+
+    if (shared === 0) return 0;
+
+    const unionCount = new Set(qWords.concat(cWords)).size;
+    const jaccard = shared / unionCount; // 0..1
+
+    // Hanya lolos jika mayoritas kata cocok (bukan sekadar 1 kata kota yang kebetulan sama)
+    if (jaccard < 0.6) return 0;
+
+    return Math.round(jaccard * 500);
+  }
+
+  function findBestOpponentStore_(rawTargetName, excludeSsId) {
+    if (!rawTargetName || !Array.isArray(state.stores)) return null;
+
+    let bestStore = null;
+    let bestScore = 0;
+
+    state.stores.forEach(function(s) {
+      if (excludeSsId && s.id === excludeSsId) return; // Jangan pernah pilih store aktif sendiri
+      const score = scoreStoreNameMatch_(rawTargetName, s.name);
+      if (score > bestScore) {
+        bestScore = score;
+        bestStore = s;
+      }
+    });
+
+    return bestStore;
+  }
+
+  function isMatchingCurrentStore_(rowStoreName, currentStoreName, currentSsId) {
+    const rClean = normalizeStoreKey_(rowStoreName);
+    if (!rClean) return true; // Jika kolom store di sheet lawan kosong, tetap loloskan untuk dicek tgl & item
+
+    const curScore = scoreStoreNameMatch_(rowStoreName, currentStoreName);
+    if (curScore === 1000) return true;
+
+    // Pastikan nama store di baris lawan tidak lebih cocok ke store lain
+    const otherBest = findBestOpponentStore_(rowStoreName, currentSsId);
+    if (otherBest) {
+      const otherScore = scoreStoreNameMatch_(rowStoreName, otherBest.name);
+      if (otherScore > curScore) return false;
+    }
+
+    return curScore > 0;
+  }
+
+  function openCompareModal(groupId) {
+    const g = (state.intito.groups || []).find(function(x) { return x.groupId === groupId; });
+    if (!g) return;
+
+    const currentStoreName = (state.stores.find(function(s) { return s.id === state.ssId; }) || {}).name || "STORE AKTIF";
+    const opp = findBestOpponentStore_(g.store, state.ssId);
+
+    const modal = document.getElementById("cmpModal");
+    const body = document.getElementById("cmpBody");
+    document.getElementById("cmpTitle").textContent = currentStoreName + " ↔ " + g.store + " (Tgl " + g.date + ")";
+    modal.classList.add("open");
+
+    if (!opp) {
+      body.innerHTML = '<div class="center-msg" style="color:#dc2626;">File store lawan <b>' + esc(g.store) + '</b> tidak ditemukan di folder bulan ini.</div>';
+      return;
+    }
+
+    if (state.compareCache[opp.id]) {
+      renderCompareResult(g, currentStoreName, opp, state.compareCache[opp.id]);
+      return;
+    }
+
+    body.innerHTML = '<div class="center-msg">⏳ Membuka data & Surat Jalan milik <b>' + esc(opp.name) + '</b>...</div>';
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res || !res.success) {
+          body.innerHTML = '<div class="center-msg" style="color:#dc2626;">⚠️ ' + esc((res && res.error) || "Gagal membaca store lawan.") + '</div>';
+          return;
+        }
+        state.compareCache[opp.id] = {
+          indCol: res.indCol || 8,
+          rows: res.rows || []
+        };
+        renderCompareResult(g, currentStoreName, opp, state.compareCache[opp.id]);
+      })
+      .withFailureHandler(function(err) {
+        body.innerHTML = '<div class="center-msg" style="color:#dc2626;">Gagal terhubung: ' + esc(err.message) + '</div>';
+      })
+      .getCompareInTitoData(opp.id);
+  }
+
+  function switchComparePage(pageIdx) {
+    const btn1 = document.getElementById("cmpTabBtn1");
+    const btn2 = document.getElementById("cmpTabBtn2");
+    const pg1 = document.getElementById("cmpPageData");
+    const pg2 = document.getElementById("cmpPageSj");
+    if (!btn1 || !btn2 || !pg1 || !pg2) return;
+    btn1.classList.toggle("active", pageIdx === 1);
+    btn2.classList.toggle("active", pageIdx === 2);
+    pg1.style.display = (pageIdx === 1) ? "block" : "none";
+    pg2.style.display = (pageIdx === 2) ? "block" : "none";
+  }
+
+  function renderCompareResult(g, currentStoreName, opp, oppData) {
+    const body = document.getElementById("cmpBody");
+    const oppRows = Array.isArray(oppData) ? oppData : (oppData.rows || []);
+    const oppIndCol = oppData.indCol || 8;
+    const dNum = Number(g.date);
+
+    const isCurrentSender = /OUT|TO/i.test(g.kategori) && !/IN/i.test(g.kategori);
+    const senderName = isCurrentSender ? currentStoreName : opp.name;
+    const receiverName = isCurrentSender ? opp.name : currentStoreName;
+
+    const oppRelevant = oppRows.filter(function(r) {
+      const storeMatch = isMatchingCurrentStore_(r.store, currentStoreName, state.ssId);
+      const isOppSender = /OUT|TO/i.test(r.kategori) && !/IN/i.test(r.kategori);
+      const directionMatch = (isCurrentSender !== isOppSender);
+      const dateMatch = Number(r.date) === dNum || (!isNaN(dNum) && Math.abs(Number(r.date) - dNum) <= 1);
+      return storeMatch && directionMatch && dateMatch;
+    });
+
+    const matchedOppRowNums = [];
+    const matchedOppRowObjs = [];
+    const usedOppRows = {};
+    const currentRowNums = [];
+    const itemPairs = [];
+    let hasMissingOpponentItem = false;
+    let hasDiffQty = false;
+
+    const normItemFull = function(s) {
+      return String(s || "").toUpperCase().replace(/\s+/g, " ").trim();
+    };
+    const normItemBase = function(s) {
+      return String(s || "").toUpperCase().replace(/\(.*?\)/g, "").replace(/\s+/g, " ").trim();
+    };
+
+    const itemsHtml = g.items.map(function(it, idx) {
+      currentRowNums.push(it.row);
+
+      const itFull = normItemFull(it.item);
+      const itBase = normItemBase(it.item);
+      const itUom = String(it.uom || "").toUpperCase().trim();
+
+      const available = oppRelevant.filter(function(r) { return !usedOppRows[r.row]; });
+      const match =
+        available.find(function(r) { return Number(r.date) === dNum && normItemFull(r.item) === itFull && String(r.uom || "").toUpperCase().trim() === itUom; }) ||
+        available.find(function(r) { return Number(r.date) === dNum && normItemBase(r.item) === itBase && String(r.uom || "").toUpperCase().trim() === itUom; }) ||
+        available.find(function(r) {
+          const rb = normItemBase(r.item);
+          return Number(r.date) === dNum && (rb === itBase || rb.indexOf(itBase) > -1 || itBase.indexOf(rb) > -1);
+        }) ||
+        available.find(function(r) {
+          const rb = normItemBase(r.item);
+          return (rb === itBase || rb.indexOf(itBase) > -1 || itBase.indexOf(rb) > -1);
+        }) ||
+        null;
+
+      if (match) {
+        usedOppRows[match.row] = true;
+        if (matchedOppRowNums.indexOf(match.row) === -1) {
+          matchedOppRowNums.push(match.row);
+          matchedOppRowObjs.push(match);
+        }
+      }
+      if (!match) hasMissingOpponentItem = true;
+      if (match && Number(match.qty) !== Number(it.qty)) hasDiffQty = true;
+
+      const senderQtyText = isCurrentSender
+        ? (it.qty + " " + it.uom)
+        : (match ? (match.qty + " " + match.uom + " (Tgl " + match.date + ")") : "Belum diinput");
+      const receiverQtyText = isCurrentSender
+        ? (match ? (match.qty + " " + match.uom + " (Tgl " + match.date + ")") : "Belum diinput")
+        : (it.qty + " " + it.uom);
+
+      const isSameQty = match && Number(match.qty) === Number(it.qty);
+      const curSt = String(it.status || "").toUpperCase();
+      const oppSt = match ? String(match.status || "").toUpperCase() : "";
+      const isBothCleared = (curSt === "CLEAR" || curSt === "ADJUST BY CC") && (!match || oppSt === "CLEAR" || oppSt === "ADJUST BY CC");
+
+      const diffSummary = !match
+        ? (opp.name + " belum input " + it.item)
+        : !isSameQty
+          ? ("QTY " + it.item + " selisih: Pengirim " + senderQtyText + " vs Penerima " + receiverQtyText)
+          : "";
+
+      itemPairs.push({
+        idx: idx,
+        item: it,
+        match: match,
+        curRow: it.row,
+        oppRow: match ? match.row : null,
+        diffSummary: diffSummary
+      });
+
+      const statusBadge = (curSt === "ADJUST BY CC" || oppSt === "ADJUST BY CC")
+        ? '<span class="badge" style="background:#dbeafe;color:#1e40af;">🛠️ ADJUST BY CC</span>'
+        : !match
+          ? '<span class="badge" style="background:#fee2e2;color:#b91c1c;">❌ Lawan Belum Input</span>'
+          : isSameQty
+            ? '<span class="badge status-clear">✅ QTY Sesuai</span>'
+            : '<span class="badge" style="background:#fef3c7;color:#92400e;">⚠️ QTY Selisih</span>';
+
+      const existingNote = it.comment || (match && match.comment) || "";
+
+      const sheetStateInfo =
+        '<div style="display:flex;justify-content:space-between;font-size:10.5px;color:#64748b;margin-top:6px;padding-top:5px;border-top:1px dashed #e2e8f0;">' +
+          '<span>Status ' + esc(currentStoreName) + ' (Brs ' + it.row + '): <b style="color:' + (curSt === 'CLEAR' ? '#15803d' : curSt === 'TO BE CONFIRM' ? '#b45309' : '#334155') + ';">' + esc(curSt || 'BELUM') + '</b></span>' +
+          '<span>Status ' + esc(opp.name) + (match ? ' (Brs ' + match.row + ')' : '') + ': <b style="color:' + (oppSt === 'CLEAR' ? '#15803d' : oppSt === 'TO BE CONFIRM' ? '#b45309' : '#334155') + ';">' + esc(match ? (oppSt || 'BELUM') : '-') + '</b></span>' +
+        '</div>' +
+        (existingNote ? '<div class="cmp-sheet-note">💬 Catatan Sheet: ' + esc(existingNote) + '</div>' : '');
+
+      // Tombol Aksi Per Item (Clear 2 Store / Clear 1 Store / Confirm / Adjust)
+      const itemMainBtnsHtml = match
+        ? '<div style="display:grid;grid-template-columns:1.35fr 1fr 0.9fr;gap:5px;margin-top:8px;">' +
+            '<button type="button" class="st-opt-btn opt-clear ' + (isBothCleared ? 'active' : '') + ' js-cmp-act-btn" style="padding:7px 6px;" onclick="submitCompareItemStatus(' + idx + ',\'CLEAR\',\'BOTH\')">✅ Clear 2 Store</button>' +
+            '<button type="button" class="st-opt-btn opt-tbc ' + ((curSt === 'TO BE CONFIRM' || oppSt === 'TO BE CONFIRM') ? 'active' : '') + ' js-cmp-act-btn" style="padding:7px 6px;" onclick="toggleCompareItemTbc(' + idx + ')">⚠️ Confirm</button>' +
+            '<button type="button" class="st-opt-btn opt-adj js-cmp-act-btn" style="padding:7px 6px;" onclick="openCompareItemAdjust(' + idx + ',\'CURRENT\')">🛠️ Adjust</button>' +
+          '</div>' +
+          '<div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-top:5px;">' +
+            '<button type="button" class="st-opt-btn ' + (curSt === 'CLEAR' ? 'opt-clear active' : '') + ' js-cmp-act-btn" style="font-size:10.5px;padding:4px 6px;" onclick="submitCompareItemStatus(' + idx + ',\'CLEAR\',\'CURRENT\')">✓ Clear ' + esc(currentStoreName) + ' saja</button>' +
+            '<button type="button" class="st-opt-btn ' + (oppSt === 'CLEAR' ? 'opt-clear active' : '') + ' js-cmp-act-btn" style="font-size:10.5px;padding:4px 6px;" onclick="submitCompareItemStatus(' + idx + ',\'CLEAR\',\'OPPONENT\')">✓ Clear ' + esc(opp.name) + ' saja</button>' +
+          '</div>'
+        : '<div style="display:grid;grid-template-columns:1.35fr 1fr 0.9fr;gap:5px;margin-top:8px;">' +
+            '<button type="button" class="st-opt-btn opt-clear ' + (curSt === 'CLEAR' ? 'active' : '') + ' js-cmp-act-btn" style="padding:7px 6px;" onclick="submitCompareItemStatus(' + idx + ',\'CLEAR\',\'CURRENT\')">✅ Clear ' + esc(currentStoreName) + '</button>' +
+            '<button type="button" class="st-opt-btn opt-tbc ' + (curSt === 'TO BE CONFIRM' ? 'active' : '') + ' js-cmp-act-btn" style="padding:7px 6px;" onclick="toggleCompareItemTbc(' + idx + ')">⚠️ Confirm</button>' +
+            '<button type="button" class="st-opt-btn opt-adj js-cmp-act-btn" style="padding:7px 6px;" onclick="openCompareItemAdjust(' + idx + ',\'CURRENT\')">🛠️ Adjust</button>' +
+          '</div>';
+
+      // Kotak Inline To Be Confirm Khusus Item Ini
+      const itemChips = [
+        diffSummary || ("QTY " + it.item + " selisih"),
+        opp.name + " belum input " + it.item,
+        "Foto Surat Jalan belum diupload",
+        "UOM " + it.item + " tidak sesuai"
+      ].filter(function(v, i, a) { return v && a.indexOf(v) === i; });
+
+      const itemChipsHtml = itemChips.map(function(txt) {
+        return '<button type="button" class="tbc-chip" onclick="pickCompareItemChip(' + idx + ',\'' + escJsAttr(txt) + '\')">+ ' + esc(txt) + '</button>';
+      }).join("");
+
+      const itemScopeHtml = match
+        ? '<div style="display:flex;flex-wrap:wrap;gap:8px;font-size:11px;color:#78350f;margin-top:6px;font-weight:700;">' +
+            '<label style="display:flex;align-items:center;gap:3px;cursor:pointer;"><input type="radio" name="cmpItemScope_' + idx + '" value="BOTH" checked> Kedua Store</label>' +
+            '<label style="display:flex;align-items:center;gap:3px;cursor:pointer;"><input type="radio" name="cmpItemScope_' + idx + '" value="CURRENT"> Hanya ' + esc(currentStoreName) + '</label>' +
+            '<label style="display:flex;align-items:center;gap:3px;cursor:pointer;"><input type="radio" name="cmpItemScope_' + idx + '" value="OPPONENT"> Hanya ' + esc(opp.name) + '</label>' +
+          '</div>'
+        : '<input type="hidden" id="cmpItemSingleScope_' + idx + '" value="CURRENT">';
+
+      const itemTbcBoxHtml =
+        '<div id="cmpItemTbcBox_' + idx + '" class="tbc-inline-box">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">' +
+            '<span style="font-size:11px;font-weight:800;color:#92400e;">💬 To Be Confirm: ' + esc(it.item) + '</span>' +
+            '<button type="button" onclick="toggleCompareItemTbc(' + idx + ', false)" style="border:none;background:none;color:#92400e;font-weight:800;cursor:pointer;">✕</button>' +
+          '</div>' +
+          '<div class="tbc-chips">' + itemChipsHtml + '</div>' +
+          '<div class="tbc-input-row">' +
+            '<input type="text" id="cmpItemTbcInp_' + idx + '" class="tbc-input" value="' + esc(existingNote || diffSummary) + '" placeholder="Tulis alasan To Be Confirm item ini...">' +
+            '<button type="button" class="tbc-save-btn js-cmp-act-btn" onclick="submitCompareItemStatus(' + idx + ',\'TO BE CONFIRM\')">Simpan</button>' +
+          '</div>' +
+          itemScopeHtml +
+        '</div>';
+
+      return '<div class="cmp-card ' + (isSameQty ? 'cmp-match' : 'cmp-diff') + '">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+          '<div style="font-weight:800;font-size:13.5px;color:#0f172a;">' + (idx + 1) + '. ' + esc(it.item) + '</div>' +
+          statusBadge +
+        '</div>' +
+        '<div class="cmp-dual-grid">' +
+          '<div class="cmp-side-box">' +
+            '<div class="cmp-side-label">📤 Pengirim (' + esc(senderName) + ')</div>' +
+            '<div class="cmp-side-val" style="color:' + (!isCurrentSender && !match ? '#dc2626' : '#0f172a') + ';">' + esc(senderQtyText) + '</div>' +
+          '</div>' +
+          '<div class="cmp-side-box">' +
+            '<div class="cmp-side-label">📥 Penerima (' + esc(receiverName) + ')</div>' +
+            '<div class="cmp-side-val" style="color:' + (isCurrentSender && !match ? '#dc2626' : '#0f172a') + ';">' + esc(receiverQtyText) + '</div>' +
+          '</div>' +
+        '</div>' +
+        sheetStateInfo +
+        itemMainBtnsHtml +
+        itemTbcBoxHtml +
+      '</div>';
+    }).join("");
+
+    const oppUrls = [];
+    const urlSourceRows = matchedOppRowObjs.length > 0
+      ? matchedOppRowObjs
+      : oppRelevant.filter(function(r) { return Number(r.date) === dNum; });
+
+    urlSourceRows.forEach(function(r) {
+      if (r.imgUrl && r.imgUrl.indexOf("http") === 0 && oppUrls.indexOf(r.imgUrl) === -1) {
+        oppUrls.push(r.imgUrl);
+      }
+    });
+
+    const senderImgUrl = isCurrentSender ? (g.imgUrl || "") : (oppUrls[0] || "");
+    const receiverImgUrl = isCurrentSender ? (oppUrls[0] || "") : (g.imgUrl || "");
+
+    activeCompareCtx = {
+      group: g,
+      currentStoreName: currentStoreName,
+      opp: opp,
+      oppIndCol: oppIndCol,
+      currentRows: currentRowNums,
+      oppRows: matchedOppRowNums,
+      itemPairs: itemPairs,
+      senderName: senderName,
+      receiverName: receiverName
+    };
+
+    let defaultAutoComment = "";
+    if (hasMissingOpponentItem) {
+      defaultAutoComment = opp.name + " belum input Transfer di Data Analysis (Tgl " + g.date + ")";
+    } else if (hasDiffQty) {
+      defaultAutoComment = "QTY Transfer antara " + senderName + " dan " + receiverName + " selisih";
+    } else if (!senderImgUrl || !receiverImgUrl) {
+      const missingSjStore = (!senderImgUrl && !receiverImgUrl)
+        ? (senderName + " & " + receiverName)
+        : (!senderImgUrl ? senderName : receiverName);
+      defaultAutoComment = missingSjStore + " belum upload foto Surat Jalan";
+    }
+
+    const autoChips = [
+      opp.name + " belum input TITO",
+      "QTY Transfer Pengirim & Penerima selisih",
+      "Foto Surat Jalan belum diupload",
+      "Foto Surat Jalan buram / tidak jelas",
+      "Tanggal input TITO berbeda"
+    ];
+
+    const chipsHtml = autoChips.map(function(txt) {
+      return '<button type="button" class="cmp-chip" onclick="pickCompareAutoComment(\'' + escJsAttr(txt) + '\')">+ ' + esc(txt) + '</button>';
+    }).join("");
+
+    function buildSjCard(roleLabel, storeTitle, url, containerId) {
+      const hasUrl = url && url.indexOf("http") === 0;
+      const extBtn = hasUrl
+        ? '<a href="' + esc(url) + '" target="_blank" style="color:#93c5fd;font-size:11.5px;font-weight:700;text-decoration:none;">🌐 Imgur</a>'
+        : '';
+      const content = hasUrl
+        ? '<div id="' + containerId + '" class="sj-compare-body"><div style="color:#fff;padding:16px;font-size:12.5px;">⏳ Memuat foto surat jalan...</div></div>'
+        : '<div class="sj-missing-box">⚠️ Belum input surat jalan</div>';
+
+      return '<div class="sj-compare-card">' +
+        '<div class="sj-compare-head">' +
+          '<div>' +
+            '<div style="font-size:10px;opacity:0.8;text-transform:uppercase;font-weight:700;">' + roleLabel + '</div>' +
+            '<div style="font-size:13px;font-weight:800;">' + esc(storeTitle) + '</div>' +
+          '</div>' +
+          extBtn +
+        '</div>' +
+        content +
+      '</div>';
+    }
+
+    const hasOpp = matchedOppRowNums.length > 0;
+    const oppCountLabel = hasOpp
+      ? "Semua Item • 2 Store"
+      : "Semua Item • " + currentStoreName;
+
+    const singleClearRowHtml = hasOpp
+      ? '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">' +
+          '<button type="button" class="cmp-action-btn js-cmp-act-btn" style="background:#ecfdf5;border:1.5px solid #16a34a;color:#15803d;font-size:11.5px;padding:8px;" onclick="submitCompareStatus(\'CLEAR\', \'CURRENT\')">✅ CLEAR Semua (' + esc(currentStoreName) + ')</button>' +
+          '<button type="button" class="cmp-action-btn js-cmp-act-btn" style="background:#ecfdf5;border:1.5px solid #16a34a;color:#15803d;font-size:11.5px;padding:8px;" onclick="submitCompareStatus(\'CLEAR\', \'OPPONENT\')">✅ CLEAR Semua (' + esc(opp.name) + ')</button>' +
+        '</div>'
+      : '';
+
+    const tbcTargetSelectorHtml = hasOpp
+      ? '<div style="display:flex;flex-wrap:wrap;gap:10px;font-size:11.5px;color:#78350f;margin-top:8px;font-weight:700;">' +
+          '<label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="radio" name="cmpTargetScope" value="CURRENT"> Hanya ' + esc(currentStoreName) + '</label>' +
+          '<label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="radio" name="cmpTargetScope" value="OPPONENT"> Hanya ' + esc(opp.name) + '</label>' +
+          '<label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="radio" name="cmpTargetScope" value="BOTH" checked> Kedua Store</label>' +
+        '</div>'
+      : '<input type="hidden" id="cmpSingleScopeOnly" value="CURRENT">';
+
+    body.innerHTML =
+      '<div class="cmp-tabs">' +
+        '<button type="button" id="cmpTabBtn1" class="cmp-tab-btn active" onclick="switchComparePage(1)">1. 📊 Data Analysis</button>' +
+        '<button type="button" id="cmpTabBtn2" class="cmp-tab-btn" onclick="switchComparePage(2)">2. 🖼️ Surat Jalan (2 Store)</button>' +
+      '</div>' +
+      '<div style="padding:12px 12px 24px;">' +
+        '<div class="route-banner">' +
+          '<div class="route-box">' +
+            '<div class="route-role sender">📤 Store Pengirim</div>' +
+            '<div class="route-store-name">' + esc(senderName) + '</div>' +
+          '</div>' +
+          '<div class="route-arrow">➔</div>' +
+          '<div class="route-box">' +
+            '<div class="route-role receiver">📥 Store Penerima</div>' +
+            '<div class="route-store-name">' + esc(receiverName) + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div id="cmpPageData">' + itemsHtml + '</div>' +
+        '<div id="cmpPageSj" style="display:none;">' +
+          buildSjCard("Surat Jalan Store Pengirim (Transfer OUT)", senderName, senderImgUrl, "sjBoxSender") +
+          buildSjCard("Surat Jalan Store Penerima (Transfer IN)", receiverName, receiverImgUrl, "sjBoxReceiver") +
+        '</div>' +
+      '</div>' +
+      '<div class="cmp-footer-bar">' +
+        '<div id="cmpTbcPanel" class="cmp-tbc-panel">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+            '<span style="font-size:11.5px;font-weight:800;color:#92400e;">💬 To Be Confirm Semua Item</span>' +
+            '<button type="button" onclick="toggleCompareTbcPanel(false)" style="border:none;background:none;color:#92400e;font-weight:800;cursor:pointer;">✕</button>' +
+          '</div>' +
+          '<div class="cmp-auto-chips">' + chipsHtml + '</div>' +
+          '<textarea id="cmpCommentInput" class="cmp-comment-input" rows="2" placeholder="Pilih auto-comment di atas atau ketik alasan...">' + esc(defaultAutoComment) + '</textarea>' +
+          tbcTargetSelectorHtml +
+          '<button type="button" id="btnSaveCmpTbc" class="cmp-action-btn js-cmp-act-btn" style="width:100%;margin-top:8px;background:#d97706;color:#fff;" onclick="submitCompareStatus(\'TO BE CONFIRM\')">💾 Simpan TO BE CONFIRM Semua</button>' +
+        '</div>' +
+        singleClearRowHtml +
+        '<div class="cmp-btn-row">' +
+          '<button type="button" id="btnCmpTbcOpen" class="cmp-action-btn cmp-btn-tbc js-cmp-act-btn" onclick="toggleCompareTbcPanel(true)">⚠️ Confirm Semua</button>' +
+          '<button type="button" id="btnCmpClearAll" class="cmp-action-btn cmp-btn-clear js-cmp-act-btn" onclick="submitCompareStatus(\'CLEAR\', \'BOTH\')">✅ CLEAR (' + esc(oppCountLabel) + ')</button>' +
+        '</div>' +
+      '</div>';
+
+    if (senderImgUrl && senderImgUrl.indexOf("http") === 0) {
+      loadCompareSjImage(senderImgUrl, "sjBoxSender");
+    }
+    if (receiverImgUrl && receiverImgUrl.indexOf("http") === 0) {
+      loadCompareSjImage(receiverImgUrl, "sjBoxReceiver");
+    }
+  }
+
+  /* =========================================================================
+     AKSI PER-ITEM DI MODAL COMPARE (CLEAR / CONFIRM / ADJUST)
+     ========================================================================= */
+  function toggleCompareItemTbc(itemIdx, forceState) {
+    const box = document.getElementById("cmpItemTbcBox_" + itemIdx);
+    if (!box) return;
+    if (typeof forceState === "boolean") {
+      box.classList.toggle("open", forceState);
+    } else {
+      box.classList.toggle("open");
+    }
+    if (box.classList.contains("open")) {
+      const inp = document.getElementById("cmpItemTbcInp_" + itemIdx);
+      if (inp) inp.focus();
+    }
+  }
+
+  function pickCompareItemChip(itemIdx, text) {
+    const inp = document.getElementById("cmpItemTbcInp_" + itemIdx);
+    if (!inp) return;
+    const cur = inp.value.trim();
+    if (!cur) inp.value = text;
+    else if (cur.indexOf(text) === -1) inp.value = cur + "; " + text;
+    inp.focus();
+  }
+
+  function openCompareItemAdjust(itemIdx, targetSide) {
+    if (!activeCompareCtx || !activeCompareCtx.itemPairs[itemIdx]) return;
+    const ctx = activeCompareCtx;
+    const pair = ctx.itemPairs[itemIdx];
+    const isOpp = (targetSide === "OPPONENT" && !!pair.match);
+    const targetRow = isOpp ? pair.oppRow : pair.curRow;
+
+    openAdjustModal("INTITO", targetRow, {
+      itemIdx: itemIdx,
+      isOpponent: isOpp,
+      hasOpponent: !!pair.match,
+      currentStoreName: ctx.currentStoreName,
+      opp: ctx.opp,
+      oppIndCol: ctx.oppIndCol,
+      match: pair.match,
+      diffSummary: pair.diffSummary
+    });
+  }
+
+  function submitCompareItemStatus(itemIdx, newStatus, explicitScope) {
+    if (!activeCompareCtx || !activeCompareCtx.itemPairs[itemIdx]) return;
+    const ctx = activeCompareCtx;
+    const pair = ctx.itemPairs[itemIdx];
+    const isTbc = newStatus === "TO BE CONFIRM";
+    const commentVal = isTbc
+      ? String((document.getElementById("cmpItemTbcInp_" + itemIdx) || {}).value || "").trim()
+      : "";
+
+    if (isTbc && !commentVal) {
+      alert("Silakan pilih auto-comment atau tulis keterangan terlebih dahulu.");
+      return;
+    }
+
+    let scope = explicitScope || "BOTH";
+    if (isTbc && !explicitScope) {
+      const checkedRadio = document.querySelector('input[name="cmpItemScope_' + itemIdx + '"]:checked');
+      scope = checkedRadio ? checkedRadio.value : "CURRENT";
+    }
+
+    const includeCurrent = (scope === "BOTH" || scope === "CURRENT");
+    const includeOpponent = (scope === "BOTH" || scope === "OPPONENT") && !!pair.oppRow;
+
+    if (!includeCurrent && !includeOpponent) {
+      alert("Baris item ini pada store target tidak ditemukan.");
+      return;
+    }
+
+    setCompareFooterButtonsDisabled(true);
+    showToast("⏳ Menyimpan " + newStatus + " (" + pair.item.item + ")...");
+
+    const payload = {
+      status: newStatus,
+      comment: commentVal,
+      current: includeCurrent
+        ? {
+            ssId: state.ssId,
+            sheetName: state.intito.sheetName || "In, TITO",
+            indCol: (state.intito.cols && state.intito.cols.ind) || 8,
+            rows: [pair.curRow]
+          }
+        : null,
+      opponent: includeOpponent
+        ? {
+            ssId: ctx.opp.id,
+            indCol: ctx.oppIndCol || 8,
+            rows: [pair.oppRow]
+          }
+        : null
+    };
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res || !res.success) {
+          alert("Gagal menyimpan: " + ((res && res.error) || "Terjadi kesalahan."));
+          setCompareFooterButtonsDisabled(false);
+          return;
+        }
+
+        if (includeCurrent) {
+          pair.item.status = newStatus;
+          pair.item.comment = isTbc ? commentVal : "";
+        }
+
+        if (includeOpponent && pair.match) {
+          pair.match.status = newStatus;
+          pair.match.comment = isTbc ? commentVal : "";
+        }
+
+        updateTabBadges();
+        renderCards();
+        renderCompareResult(ctx.group, ctx.currentStoreName, ctx.opp, state.compareCache[ctx.opp.id]);
+
+        const targetDesc = (includeCurrent && includeOpponent)
+          ? "2 Store"
+          : includeCurrent
+            ? ctx.currentStoreName
+            : ctx.opp.name;
+        showToast("✅ " + pair.item.item + " → " + newStatus + " (" + targetDesc + ")");
+      })
+      .withFailureHandler(function(err) {
+        alert("Error koneksi: " + err.message);
+        setCompareFooterButtonsDisabled(false);
+      })
+      .updateTransferPairIndicators(payload);
+  }
+
+  function loadCompareSjImage(url, boxId) {
+    const box = document.getElementById(boxId);
+    if (!box) return;
+    if (state.imgCache[url]) {
+      box.innerHTML = state.imgCache[url].map(function(u) {
+        return '<img src="' + esc(u) + '" class="sj-img" onclick="this.classList.toggle(\'zoomed\')">';
+      }).join("");
+      return;
+    }
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res || !res.success) {
+          box.innerHTML = '<div style="color:#fca5a5;padding:14px;font-size:12px;">⚠️ ' + esc((res && res.error) || "Gagal memuat foto.") + '</div>';
+          return;
+        }
+        state.imgCache[url] = res.images;
+        box.innerHTML = res.images.map(function(u) {
+          return '<img src="' + esc(u) + '" class="sj-img" onclick="this.classList.toggle(\'zoomed\')">';
+        }).join("");
+      })
+      .resolveImgurPreview(url);
+  }
+
+  function toggleCompareTbcPanel(show) {
+    const p = document.getElementById("cmpTbcPanel");
+    if (p) p.classList.toggle("open", !!show);
+  }
+
+  function pickCompareAutoComment(text) {
+    const inp = document.getElementById("cmpCommentInput");
+    if (!inp) return;
+    const cur = inp.value.trim();
+    if (!cur) inp.value = text;
+    else if (cur.indexOf(text) === -1) inp.value = cur + "; " + text;
+    inp.focus();
+  }
+
+  function setCompareFooterButtonsDisabled(disabled) {
+    const btns = document.querySelectorAll(".js-cmp-act-btn");
+    for (let i = 0; i < btns.length; i++) {
+      btns[i].disabled = !!disabled;
+    }
+  }
+
+  function submitCompareStatus(newStatus, explicitScope) {
+    if (!activeCompareCtx) return;
+    const ctx = activeCompareCtx;
+    const isTbc = newStatus === "TO BE CONFIRM";
+    const commentVal = isTbc ? String((document.getElementById("cmpCommentInput") || {}).value || "").trim() : "";
+
+    if (isTbc && !commentVal) {
+      alert("Silakan pilih auto-comment atau tulis keterangan terlebih dahulu.");
+      return;
+    }
+
+    let scope = explicitScope || "BOTH";
+    if (isTbc && !explicitScope) {
+      const checkedRadio = document.querySelector('input[name="cmpTargetScope"]:checked');
+      scope = checkedRadio ? checkedRadio.value : "CURRENT";
+    }
+
+    const includeCurrent = (scope === "BOTH" || scope === "CURRENT");
+    const includeOpponent = (scope === "BOTH" || scope === "OPPONENT") && ctx.oppRows.length > 0;
+
+    if (!includeCurrent && !includeOpponent) {
+      alert("Baris transaksi pada store target tidak ditemukan.");
+      return;
+    }
+
+    setCompareFooterButtonsDisabled(true);
+    showToast("⏳ Menyimpan " + newStatus + " (Semua Item)...");
+
+    const payload = {
+      status: newStatus,
+      comment: commentVal,
+      current: includeCurrent
+        ? {
+            ssId: state.ssId,
+            sheetName: state.intito.sheetName || "In, TITO",
+            indCol: (state.intito.cols && state.intito.cols.ind) || 8,
+            rows: ctx.currentRows
+          }
+        : null,
+      opponent: includeOpponent
+        ? {
+            ssId: ctx.opp.id,
+            indCol: ctx.oppIndCol || 8,
+            rows: ctx.oppRows
+          }
+        : null
+    };
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res || !res.success) {
+          alert("Gagal menyimpan: " + ((res && res.error) || "Terjadi kesalahan."));
+          setCompareFooterButtonsDisabled(false);
+          return;
+        }
+
+        if (includeCurrent) {
+          ctx.group.items.forEach(function(it) {
+            it.status = newStatus;
+            it.comment = isTbc ? commentVal : "";
+          });
+        }
+
+        if (includeOpponent && state.compareCache[ctx.opp.id]) {
+          (state.compareCache[ctx.opp.id].rows || []).forEach(function(r) {
+            if (ctx.oppRows.indexOf(r.row) > -1) {
+              r.status = newStatus;
+              r.comment = isTbc ? commentVal : "";
+            }
+          });
+        }
+
+        updateTabBadges();
+        renderCards();
+        renderCompareResult(ctx.group, ctx.currentStoreName, ctx.opp, state.compareCache[ctx.opp.id]);
+
+        const targetDesc = (includeCurrent && includeOpponent)
+          ? (ctx.currentStoreName + " & " + ctx.opp.name)
+          : includeCurrent
+            ? ctx.currentStoreName
+            : ctx.opp.name;
+        showToast("✅ " + newStatus + " (" + targetDesc + ")");
+      })
+      .withFailureHandler(function(err) {
+        alert("Error koneksi: " + err.message);
+        setCompareFooterButtonsDisabled(false);
+      })
+      .updateTransferPairIndicators(payload);
+  }
+
+  function closeCompareModal() {
+    document.getElementById("cmpModal").classList.remove("open");
+    activeCompareCtx = null;
+  }
+
+  /* =========================================================================
+     8. PENAMPIL FOTO SJ: AUTO-FIT PANEL + ROTASI 90° + TAP ZOOM
+     ========================================================================= */
+  const sjViewerState = {
+    deg: 0,
+    zoomed: false
+  };
+
+  function rotateSjPhoto(delta) {
+    sjViewerState.deg = (sjViewerState.deg + delta + 360) % 360;
+    fitSjImages();
+  }
+
+  function toggleSjFitZoom(forceState) {
+    sjViewerState.zoomed = (typeof forceState === 'boolean') ? forceState : !sjViewerState.zoomed;
+    const btn = document.getElementById('btnFitZoom');
+    if (btn) {
+      btn.classList.toggle('active', sjViewerState.zoomed);
+      btn.textContent = sjViewerState.zoomed ? '⊡ Pas Layar' : '🔍 Zoom';
+    }
+    fitSjImages();
+  }
+
+  function fitSjImages() {
+    const container = document.getElementById('splitTop');
+    if (!container) return;
+
+    const availW = Math.max(container.clientWidth - 16, 120);
+    const availH = Math.max(container.clientHeight - 16, 120);
+    const isQuarterTurn = (sjViewerState.deg % 180 !== 0);
+
+    const wraps = container.querySelectorAll('.sj-rot-wrap');
+    wraps.forEach(function(wrap) {
+      const img = wrap.querySelector('img');
+      if (!img) return;
+
+      const natW = img.naturalWidth || img.width || 800;
+      const natH = img.naturalHeight || img.height || 600;
+
+      // Jika diputar 90° atau 270°, lebar dan tinggi visual bertukar
+      const visNatW = isQuarterTurn ? natH : natW;
+      const visNatH = isQuarterTurn ? natW : natH;
+
+      // Skala pas layar vs skala zoom
+      const fitScale = Math.min(availW / visNatW, availH / visNatH);
+      const scale = sjViewerState.zoomed
+        ? Math.max(fitScale * 1.9, (availW * 1.15) / visNatW)
+        : fitScale;
+
+      const renderW = Math.round(natW * scale);
+      const renderH = Math.round(natH * scale);
+
+      wrap.style.width = (isQuarterTurn ? renderH : renderW) + 'px';
+      wrap.style.height = (isQuarterTurn ? renderW : renderH) + 'px';
+      wrap.classList.toggle('is-zoomed', sjViewerState.zoomed);
+
+      img.style.width = renderW + 'px';
+      img.style.height = renderH + 'px';
+      img.style.transform = 'translate(-50%, -50%) rotate(' + sjViewerState.deg + 'deg)';
+    });
+  }
+
+  (function initSjPhotoObserver() {
+    const splitTopEl = document.getElementById('splitTop');
+    if (!splitTopEl) return;
+
+    const observer = new MutationObserver(function() {
+      const rawImgs = splitTopEl.querySelectorAll('img:not(.sj-rot-img)');
+      if (rawImgs.length === 0) return;
+
+      // Reset rotasi & zoom tiap buka SJ baru
+      sjViewerState.deg = 0;
+      sjViewerState.zoomed = false;
+      const btn = document.getElementById('btnFitZoom');
+      if (btn) {
+        btn.classList.remove('active');
+        btn.textContent = '🔍 Zoom';
+      }
+
+      rawImgs.forEach(function(img) {
+        const wrap = document.createElement('div');
+        wrap.className = 'sj-rot-wrap';
+        wrap.onclick = function() { toggleSjFitZoom(); };
+
+        img.removeAttribute('onclick');
+        img.className = 'sj-rot-img';
+        img.onload = fitSjImages;
+
+        img.parentNode.insertBefore(wrap, img);
+        wrap.appendChild(img);
+      });
+
+      fitSjImages();
+    });
+
+    observer.observe(splitTopEl, { childList: true, subtree: true });
+
+    // Sesuaikan ulang ukuran foto saat tombol "↕ Tinggi" diklik atau layar diputar
+    if (typeof toggleSplitSize === 'function') {
+      const origToggleSplit = toggleSplitSize;
+      window.toggleSplitSize = function() {
+        origToggleSplit.apply(this, arguments);
+        setTimeout(fitSjImages, 220);
+      };
+    }
+    window.addEventListener('resize', fitSjImages);
+  })();
+</script>
