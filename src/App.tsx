@@ -6,13 +6,20 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  ExternalLink,
   FolderCog,
   Image as ImageIcon,
   ImageOff,
   LogOut,
   RefreshCw,
+  Search,
+  X,
 } from 'lucide-react';
-import { AdjustModal, type AdjustContext } from './components/AdjustModal';
+import {
+  AdjustModal,
+  type AdjustArfiPayload,
+  type AdjustContext,
+} from './components/AdjustModal';
 import { CompareModal } from './components/CompareModal';
 import { ConfirmMutationModal } from './components/ConfirmMutationModal';
 import {
@@ -23,6 +30,13 @@ import {
 import { DailySoView } from './components/DailySoView';
 import { FolderSettingsModal } from './components/FolderSettingsModal';
 import { ItemRowCard } from './components/ItemRowCard';
+import {
+  MatrixAdjustModal,
+  type MatrixAdjustContext,
+  type MatrixAdjustSubmitPayload,
+} from './components/MatrixAdjustModal';
+import { MatrixSheetView } from './components/MatrixSheetView';
+import { RtaDetailModal } from './components/RtaDetailModal';
 import { SignedOutScreen } from './components/SignedOutScreen';
 import { SjModal } from './components/SjModal';
 import { clearAccessToken, googleSignIn, initAuth, logout } from './lib/auth';
@@ -32,21 +46,35 @@ import { updateDailySoCells } from './services/dailySoService';
 import { getPeriodAndStores } from './services/driveService';
 import {
   adjustSheetRow,
+  dedupeOptionStrings,
   getCompareInTitoData,
   getStoreCheckData,
   updateItemIndicators,
   updateTransferPairIndicators,
 } from './services/evidenceService';
+import { markMatrixDayAdjusted } from './services/matrixSheetsService';
+import {
+  getRtaData,
+  isReturCategory,
+  matchWasteReturToRta,
+  RTA_SHEET_URL,
+} from './services/rtaService';
 import type {
+  AdjustFieldOptions,
   CheckGroup,
+  CheckItem,
   CompareRow,
   CompareSheetData,
   DailySoTabData,
   FilterMode,
+  MatrixSheetKind,
+  MatrixTabData,
   MonthOption,
   ParsedSheetTab,
   PendingMutationConfirmation,
   RootFolderConfig,
+  RtaMatchResult,
+  RtaRow,
   SheetTabKey,
   StoreEntry,
 } from './types/mcu';
@@ -70,6 +98,20 @@ const EMPTY_DAILY_SO: DailySoTabData = {
   categories: [],
   availableDays: [],
 };
+
+const EMPTY_MATRIX = (
+  kind: MatrixSheetKind,
+  sheetName: string
+): MatrixTabData => ({
+  kind,
+  found: false,
+  sheetName,
+  items: [],
+  anomalies: [],
+  categories: [],
+  availableDays: [],
+  redHighlightCount: 0,
+});
 
 function loadSavedFolderConfig(): RootFolderConfig {
   try {
@@ -121,6 +163,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<SheetTabKey>('INTITO');
   const [filterMode, setFilterMode] = useState<FilterMode>('PENDING');
   const [selectedDate, setSelectedDate] = useState('ALL');
+  const [itemSearch, setItemSearch] = useState('');
 
   const [intito, setIntito] = useState<ParsedSheetTab>(EMPTY_TAB('In, TITO'));
   const [waste, setWaste] = useState<ParsedSheetTab>(
@@ -130,6 +173,15 @@ export default function App() {
     EMPTY_TAB('Process - Management')
   );
   const [dailySo, setDailySo] = useState<DailySoTabData>(EMPTY_DAILY_SO);
+  const [penyusutan, setPenyusutan] = useState<MatrixTabData>(
+    EMPTY_MATRIX('PENYUSUTAN', 'Penyusutan')
+  );
+  const [variance, setVariance] = useState<MatrixTabData>(
+    EMPTY_MATRIX('VARIANCE', 'Variance - Usage')
+  );
+  const [soldItem, setSoldItem] = useState<MatrixTabData>(
+    EMPTY_MATRIX('SOLD_ITEM', 'Sold Item')
+  );
 
   const [imgCache, setImgCache] = useState<Record<string, string[]>>({});
   const [compareCache, setCompareCache] = useState<
@@ -156,10 +208,23 @@ export default function App() {
   const [adjustCtx, setAdjustCtx] = useState<AdjustContext | null>(null);
   const [dailySoAdjustCtx, setDailySoAdjustCtx] =
     useState<DailySoAdjustContext | null>(null);
+  const [matrixAdjustCtx, setMatrixAdjustCtx] =
+    useState<MatrixAdjustContext | null>(null);
   const [confirmation, setConfirmation] =
     useState<PendingMutationConfirmation | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const clearInFlightRef = useRef<Set<string>>(new Set());
+  const loadSeqRef = useRef(0);
+  const [loadedSheetNames, setLoadedSheetNames] = useState<string[]>([]);
+
+  const [rtaRows, setRtaRows] = useState<RtaRow[]>([]);
+  const [rtaLoading, setRtaLoading] = useState(false);
+  const [rtaLoaded, setRtaLoaded] = useState(false);
+  const [rtaError, setRtaError] = useState<string | null>(null);
+  const [rtaModalCtx, setRtaModalCtx] = useState<{
+    item: CheckItem;
+    match: RtaMatchResult;
+  } | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -267,6 +332,17 @@ export default function App() {
     }
   };
 
+  const resetAllTabs = useCallback(() => {
+    setIntito(EMPTY_TAB('In, TITO'));
+    setWaste(EMPTY_TAB('Waste - Management'));
+    setProcessTab(EMPTY_TAB('Process - Management'));
+    setDailySo(EMPTY_DAILY_SO);
+    setPenyusutan(EMPTY_MATRIX('PENYUSUTAN', 'Penyusutan'));
+    setVariance(EMPTY_MATRIX('VARIANCE', 'Variance - Usage'));
+    setSoldItem(EMPTY_MATRIX('SOLD_ITEM', 'Sold Item'));
+    setLoadedSheetNames([]);
+  }, []);
+
   const handleLogout = async () => {
     await logout();
     setToken(null);
@@ -275,10 +351,11 @@ export default function App() {
     setSsId('');
     setStores([]);
     setFindingFile(null);
-    setIntito(EMPTY_TAB('In, TITO'));
-    setWaste(EMPTY_TAB('Waste - Management'));
-    setProcessTab(EMPTY_TAB('Process - Management'));
-    setDailySo(EMPTY_DAILY_SO);
+    setRtaRows([]);
+    setRtaLoaded(false);
+    setRtaError(null);
+    setRtaModalCtx(null);
+    resetAllTabs();
   };
 
   const handleSaveFolderConfig = (next: RootFolderConfig) => {
@@ -289,46 +366,60 @@ export default function App() {
       // ignore storage errors
     }
     setSsId('');
-    setIntito(EMPTY_TAB('In, TITO'));
-    setWaste(EMPTY_TAB('Waste - Management'));
-    setProcessTab(EMPTY_TAB('Process - Management'));
-    setDailySo(EMPTY_DAILY_SO);
+    resetAllTabs();
     if (token) {
       fetchPeriods(token, '', 0, next);
     }
   };
 
   const loadStore = async (nextSsId: string) => {
+    const seq = ++loadSeqRef.current;
     setSsId(nextSsId);
     setSelectedDate('ALL');
+    setItemSearch('');
     setStoreError(null);
-    if (!nextSsId || !token) return;
+    if (!nextSsId) {
+      resetAllTabs();
+      return;
+    }
+    if (!token) {
+      setStoreError(
+        'Sesi Google Workspace belum siap. Silakan muat ulang atau masuk ulang.'
+      );
+      resetAllTabs();
+      return;
+    }
 
     const entry = stores.find((s) => s.id === nextSsId);
     setStoreLoading(true);
     try {
       const res = await getStoreCheckData(nextSsId, token, entry?.mimeType);
+      if (seq !== loadSeqRef.current) return;
       if (!res.success) {
         setStoreError(res.error || 'Gagal membaca spreadsheet store.');
-        setIntito(EMPTY_TAB('In, TITO'));
-        setWaste(EMPTY_TAB('Waste - Management'));
-        setProcessTab(EMPTY_TAB('Process - Management'));
-        setDailySo(EMPTY_DAILY_SO);
+        resetAllTabs();
         return;
       }
       setIsGoogleSheet(res.isGoogleSheet);
+      setLoadedSheetNames(res.sheetNames || []);
       setIntito(res.intito);
       setWaste(res.waste);
       setProcessTab(res.process);
       setDailySo(res.dailySo);
+      setPenyusutan(res.penyusutan);
+      setVariance(res.variance);
+      setSoldItem(res.soldItem);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       if (!handleWorkspaceError(err)) {
         setStoreError(
           err instanceof Error ? err.message : 'Gagal membaca file store.'
         );
       }
     } finally {
-      setStoreLoading(false);
+      if (seq === loadSeqRef.current) {
+        setStoreLoading(false);
+      }
     }
   };
 
@@ -380,6 +471,114 @@ export default function App() {
   );
   const currentStoreName = currentStoreObj?.name || 'STORE AKTIF';
 
+  const hasWasteRetur = useMemo(
+    () =>
+      (waste.groups || []).some(
+        (g) =>
+          isReturCategory(g.kategori) ||
+          g.items.some((it) => isReturCategory(it.kategori))
+      ),
+    [waste.groups]
+  );
+
+  const fetchRta = useCallback(
+    async (forceRefresh = false) => {
+      if (!token) return;
+      setRtaLoading(true);
+      setRtaError(null);
+      try {
+        const res = await getRtaData(token, forceRefresh);
+        setRtaRows(res.rows);
+        setRtaLoaded(true);
+        if (forceRefresh) {
+          showToast(`Data RTA diperbarui (${res.rows.length} baris)`);
+        }
+      } catch (err) {
+        if (!handleWorkspaceError(err)) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Gagal memuat data Sheet RTA.';
+          setRtaError(msg);
+          setRtaLoaded(true);
+        }
+      } finally {
+        setRtaLoading(false);
+      }
+    },
+    [token, handleWorkspaceError, showToast]
+  );
+
+  useEffect(() => {
+    if (token && hasWasteRetur && !rtaLoaded && !rtaLoading) {
+      fetchRta(false);
+    }
+  }, [token, hasWasteRetur, rtaLoaded, rtaLoading, fetchRta]);
+
+  const rtaMatchByRow = useMemo(() => {
+    const map: Record<number, RtaMatchResult> = {};
+    if (!hasWasteRetur || !rtaLoaded || rtaRows.length === 0) return map;
+    for (const g of waste.groups || []) {
+      for (const it of g.items) {
+        if (isReturCategory(it.kategori) || isReturCategory(g.kategori)) {
+          map[it.row] = matchWasteReturToRta(
+            it,
+            currentStoreName,
+            stores,
+            ssId,
+            rtaRows,
+            selectedYear,
+            selectedMonth
+          );
+        }
+      }
+    }
+    return map;
+  }, [
+    hasWasteRetur,
+    rtaLoaded,
+    rtaRows,
+    waste.groups,
+    currentStoreName,
+    stores,
+    ssId,
+    selectedYear,
+    selectedMonth,
+  ]);
+
+  const activeSheetUrl = useMemo(() => {
+    if (!ssId) return '';
+    const isSheet = currentStoreObj ? currentStoreObj.isGoogleSheet : isGoogleSheet;
+    if (!isSheet) {
+      return `https://drive.google.com/file/d/${encodeURIComponent(ssId)}/view`;
+    }
+    const gidMap: Record<SheetTabKey, number | undefined> = {
+      INTITO: intito.sheetId,
+      WASTE: waste.sheetId,
+      PROCESS: processTab.sheetId,
+      DAILY_SO: dailySo.sheetId,
+      PENYUSUTAN: penyusutan.sheetId,
+      VARIANCE: variance.sheetId,
+      SOLD_ITEM: soldItem.sheetId,
+    };
+    const gid = gidMap[activeTab];
+    return `https://docs.google.com/spreadsheets/d/${encodeURIComponent(ssId)}/edit${
+      gid !== undefined ? `#gid=${gid}` : ''
+    }`;
+  }, [
+    ssId,
+    currentStoreObj,
+    isGoogleSheet,
+    activeTab,
+    intito.sheetId,
+    waste.sheetId,
+    processTab.sheetId,
+    dailySo.sheetId,
+    penyusutan.sheetId,
+    variance.sheetId,
+    soldItem.sheetId,
+  ]);
+
   const filteredStores = useMemo(() => {
     const q = storeSearch.trim().toLowerCase();
     if (!q) return stores;
@@ -391,6 +590,20 @@ export default function App() {
   }, [stores, storeSearch]);
 
   const filteredGroups = useMemo(() => {
+    const q = itemSearch.trim().toLowerCase();
+    const itemMatchesQuery = (
+      it: CheckGroup['items'][number],
+      g: CheckGroup
+    ) => {
+      if (!q) return true;
+      return (
+        it.item.toLowerCase().includes(q) ||
+        it.kategori.toLowerCase().includes(q) ||
+        (it.store || g.store || '').toLowerCase().includes(q) ||
+        it.carIssues.some((issue) => issue.toLowerCase().includes(q))
+      );
+    };
+
     return (curTabData.groups || []).filter((g) => {
       if (selectedDate !== 'ALL' && String(g.date) !== String(selectedDate)) {
         return false;
@@ -398,11 +611,16 @@ export default function App() {
       const activeItems = g.items.filter((it) => it.status !== 'ADJUST BY CC');
       if (activeItems.length === 0) return false;
 
+      const matchedItems = q
+        ? activeItems.filter((it) => itemMatchesQuery(it, g))
+        : activeItems;
+      if (matchedItems.length === 0) return false;
+
       if (filterMode === 'PENDING') {
-        return activeItems.some((it) => it.status !== 'CLEAR');
+        return matchedItems.some((it) => it.status !== 'CLEAR');
       }
       if (filterMode === 'CAR') {
-        return activeItems.some(
+        return matchedItems.some(
           (it) => it.hasCarAnomaly && it.status !== 'CLEAR'
         );
       }
@@ -411,7 +629,7 @@ export default function App() {
       }
       return true;
     });
-  }, [curTabData.groups, selectedDate, filterMode]);
+  }, [curTabData.groups, selectedDate, filterMode, itemSearch]);
 
   const activeSjModal = useMemo(() => {
     if (!sjModalGroup) return null;
@@ -427,6 +645,76 @@ export default function App() {
       intito.groups.find((g) => g.groupId === compareState.groupId) || null
     );
   }, [compareState.isOpen, compareState.groupId, intito.groups]);
+
+  const adjustFallbackOptions = useMemo<Partial<AdjustFieldOptions>>(() => {
+    const targetTab = adjustCtx?.tab || activeTab;
+    const targetParsed = getTabState(targetTab);
+    const tabItems = targetParsed.groups.flatMap((g) => g.items);
+
+    const kategoriDefaults =
+      targetTab === 'INTITO' ? ['IN', 'Transfer IN', 'Transfer OUT'] : [];
+
+    const kategori = dedupeOptionStrings(
+      targetParsed.groups.map((g) => g.kategori),
+      tabItems.map((it) => it.kategori),
+      kategoriDefaults
+    );
+
+    const store = dedupeOptionStrings(
+      intito.groups.map((g) => g.store),
+      ['Warehouse / Supplier', 'Pusat'],
+      stores.map((s) => s.name)
+    );
+
+    const item = dedupeOptionStrings(
+      tabItems.map((it) => it.item),
+      dailySo.items.map((it) => it.item),
+      penyusutan.items.map((it) => it.item),
+      variance.items.map((it) => it.item),
+      soldItem.items.map((it) => it.item)
+    );
+
+    const stdUoms = [
+      'Botol',
+      'Gram',
+      'Kg',
+      'Liter',
+      'Ml',
+      'Pack',
+      'Pcs',
+      'Box',
+      'Roll',
+      'Kaleng',
+    ];
+
+    const uom = dedupeOptionStrings(
+      tabItems.map((it) => it.uom || ''),
+      dailySo.items.flatMap((it) => [it.uomUtuh, it.uomPotong]),
+      stdUoms
+    );
+
+    const uomIn = dedupeOptionStrings(
+      tabItems.map((it) => it.uomIn || ''),
+      uom
+    );
+
+    const uomOut = dedupeOptionStrings(
+      tabItems.map((it) => it.uomOut || ''),
+      uom
+    );
+
+    return { kategori, store, item, uom, uomIn, uomOut };
+  }, [
+    adjustCtx?.tab,
+    activeTab,
+    getTabState,
+    intito.groups,
+    stores,
+    dailySo.items,
+    penyusutan.items,
+    variance.items,
+    soldItem.items,
+  ]);
 
   /* =========================================================================
      CONFIRMED MUTATION HANDLERS
@@ -631,6 +919,7 @@ export default function App() {
           tab,
           row,
           item: found,
+          imgUrl: g.imgUrl,
           spreadsheetId: ssId,
           sheetName: tabData.sheetName,
           sheetId: tabData.sheetId,
@@ -645,7 +934,8 @@ export default function App() {
   const requestSaveAdjust = (
     ctx: AdjustContext,
     fields: Record<string, string | number | undefined>,
-    comment: string
+    comment: string,
+    arfiPayload: AdjustArfiPayload | null
   ) => {
     if (!token) return;
     const summaryLines = Object.entries(fields)
@@ -653,12 +943,26 @@ export default function App() {
       .map(([k, v]) => `${k}: ${String(v)}`);
     summaryLines.push('Color Indicator → ADJUST BY CC (#ff9900)');
     if (comment) summaryLines.push(`Catatan: "${comment}"`);
+    if (arfiPayload?.writeToArfi && findingFile?.id) {
+      summaryLines.push(
+        `Master Finding (${arfiPayload.targetRegion}): ${arfiPayload.targetStoreName} · ${arfiPayload.findingSheet} · ${arfiPayload.findingItem} · ${arfiPayload.klasifikasi} · ${arfiPayload.status} (${arfiPayload.followUp})`
+      );
+    }
 
     setConfirmation({
-      title: 'Simpan Adjust & Set ADJUST BY CC',
-      description: `Perbarui baris ${ctx.row} pada sheet '${ctx.sheetName}'? Sel yang berubah akan ditandai oranye.`,
+      title:
+        arfiPayload?.writeToArfi && findingFile?.id
+          ? 'Simpan Adjust & Kirim Master Finding'
+          : 'Simpan Adjust & Set ADJUST BY CC',
+      description:
+        arfiPayload?.writeToArfi && findingFile?.id
+          ? `Perbarui baris ${ctx.row} pada sheet '${ctx.sheetName}' dan catat temuan ke Master Daily Finding?`
+          : `Perbarui baris ${ctx.row} pada sheet '${ctx.sheetName}'? Sel yang berubah akan ditandai oranye.`,
       details: summaryLines,
-      confirmLabel: 'Simpan Adjust',
+      confirmLabel:
+        arfiPayload?.writeToArfi && findingFile?.id
+          ? 'Simpan & Kirim'
+          : 'Simpan Adjust',
       tone: 'blue',
       onConfirm: async () => {
         try {
@@ -675,8 +979,38 @@ export default function App() {
             token
           );
           if (!res.success) {
+            setConfirmation(null);
             showToast(res.error || 'Gagal menyimpan adjust.');
             return;
+          }
+
+          let arfiMsg = '';
+          let arfiErrorMsg = '';
+          if (arfiPayload?.writeToArfi && findingFile?.id) {
+            const arfiRes = await appendArfiFindingRow(
+              {
+                findingFileId: findingFile.id,
+                targetRegion: arfiPayload.targetRegion,
+                year: Number(selectedYear) || new Date().getFullYear(),
+                month: Number(selectedMonth) || new Date().getMonth() + 1,
+                dataDate: arfiPayload.dataDate,
+                dateConfirm: arfiPayload.dateConfirm,
+                storeName: arfiPayload.targetStoreName,
+                klasifikasi: arfiPayload.klasifikasi,
+                findingSheet: arfiPayload.findingSheet,
+                item: arfiPayload.findingItem,
+                status: arfiPayload.status,
+                followUp: arfiPayload.followUp,
+                evidenceUrl: arfiPayload.evidenceUrl,
+              },
+              token
+            );
+            if (arfiRes.success) {
+              arfiMsg = ` → Master Finding ${arfiRes.region} baris ${arfiRes.row}`;
+            } else {
+              arfiErrorMsg =
+                arfiRes.error || 'Gagal menulis ke Master Daily Finding.';
+            }
           }
 
           if (ctx.compareOptions?.isOpponent && ctx.compareOptions.opp) {
@@ -774,7 +1108,13 @@ export default function App() {
 
           setConfirmation(null);
           setAdjustCtx(null);
-          showToast('Berhasil Adjust & Set ADJUST BY CC');
+          if (arfiErrorMsg) {
+            showToast(
+              `Adjust sheet berhasil, namun ${arfiErrorMsg}`
+            );
+          } else {
+            showToast(`Berhasil Adjust & Set ADJUST BY CC${arfiMsg}`);
+          }
         } catch (err) {
           setConfirmation(null);
           if (!handleWorkspaceError(err)) {
@@ -841,6 +1181,7 @@ export default function App() {
       tab: 'INTITO',
       row: isOpp && match ? match.row : curItem.row,
       item: isOpp && match ? match : curItem,
+      imgUrl: isOpp && match ? match.imgUrl : activeCompareGroup.imgUrl,
       spreadsheetId: isOpp ? opp.id : ssId,
       sheetName: isOpp ? oppCached?.sheetName || 'In, TITO' : intito.sheetName,
       sheetId: isOpp ? oppCached?.sheetId : intito.sheetId,
@@ -1075,9 +1416,23 @@ export default function App() {
       `Item: ${payload.itemName} (Tgl ${payload.day})`,
     ];
 
+    const anomalyArea = dailySoAdjustCtx?.anomaly?.area;
+    const anyChanged = payload.utuhChanged || payload.potongChanged;
+    const updateUtuh = anyChanged
+      ? payload.utuhChanged
+      : anomalyArea === 'Utuh' ||
+        anomalyArea === 'Utuh & Potong' ||
+        !anomalyArea;
+    const updatePotong = anyChanged
+      ? payload.potongChanged
+      : anomalyArea === 'Potong' || anomalyArea === 'Utuh & Potong';
+
     if (payload.updateStoreSheet) {
+      const changedParts: string[] = [];
+      if (updateUtuh) changedParts.push(`Utuh = ${payload.utuhVal}`);
+      if (updatePotong) changedParts.push(`Potong = ${payload.potongVal}`);
       details.push(
-        `Daily - SO: Utuh = ${payload.utuhVal}, Potong = ${payload.potongVal}${payload.markAdjusted ? ' (#ff9900 + Note ADJUST BY CC)' : ''}`
+        `Daily - SO: ${changedParts.join(', ')}${payload.markAdjusted ? ' (#ff9900 + Note ADJUST BY CC hanya pada sel diubah)' : ''}`
       );
     }
     if (payload.writeToArfi && findingFile) {
@@ -1103,9 +1458,11 @@ export default function App() {
                 sheetId: dailySo.sheetId,
                 row: payload.row,
                 day: payload.day,
-                utuhVal: payload.utuhVal,
-                potongVal: payload.potongVal,
+                utuhVal: updateUtuh ? payload.utuhVal : undefined,
+                potongVal: updatePotong ? payload.potongVal : undefined,
                 markAdjusted: payload.markAdjusted,
+                markUtuhAdjusted: payload.markAdjusted && updateUtuh,
+                markPotongAdjusted: payload.markAdjusted && updatePotong,
                 comment: payload.comment,
               },
               token
@@ -1157,21 +1514,31 @@ export default function App() {
               const nextItems = prev.items.map((it) => {
                 if (it.row !== payload.row) return it;
                 const oldCell = it.days[payload.day];
+                const finalUtuh = updateUtuh ? nextUtuh : (oldCell?.utuh ?? 0);
+                const finalPotong = updatePotong
+                  ? nextPotong
+                  : (oldCell?.potong ?? 0);
                 const nextCell = {
                   day: payload.day,
-                  utuh: nextUtuh,
-                  potong: nextPotong,
-                  total: nextUtuh + nextPotong,
-                  utuhRaw: String(payload.utuhVal),
-                  potongRaw: String(payload.potongVal),
+                  utuh: finalUtuh,
+                  potong: finalPotong,
+                  total: finalUtuh + finalPotong,
+                  utuhRaw: updateUtuh
+                    ? String(payload.utuhVal)
+                    : (oldCell?.utuhRaw ?? String(finalUtuh)),
+                  potongRaw: updatePotong
+                    ? String(payload.potongVal)
+                    : (oldCell?.potongRaw ?? String(finalPotong)),
                   adjustedByCc:
                     payload.markAdjusted || Boolean(oldCell?.adjustedByCc),
-                  utuhNote: payload.markAdjusted
-                    ? `Cost Control [ADJUST BY CC]: ${payload.comment}`
-                    : oldCell?.utuhNote,
-                  potongNote: payload.markAdjusted
-                    ? `Cost Control [ADJUST BY CC]: ${payload.comment}`
-                    : oldCell?.potongNote,
+                  utuhNote:
+                    payload.markAdjusted && updateUtuh
+                      ? `Cost Control [ADJUST BY CC]: ${payload.comment}`
+                      : oldCell?.utuhNote,
+                  potongNote:
+                    payload.markAdjusted && updatePotong
+                      ? `Cost Control [ADJUST BY CC]: ${payload.comment}`
+                      : oldCell?.potongNote,
                 };
                 const nextAnomalies = it.anomalies.filter(
                   (a) => a.date !== payload.day
@@ -1197,6 +1564,172 @@ export default function App() {
           setConfirmation(null);
           setDailySoAdjustCtx(null);
           showToast(`Adjust Daily SO berhasil${arfiMsg}`);
+        } catch (err) {
+          setConfirmation(null);
+          if (!handleWorkspaceError(err)) {
+            showToast(
+              err instanceof Error ? err.message : 'Gagal menyimpan adjust.'
+            );
+          }
+        }
+      },
+    });
+  };
+
+  const requestMatrixAdjustSubmit = (payload: MatrixAdjustSubmitPayload) => {
+    if (!token) return;
+
+    const details: string[] = [
+      `Store: ${currentStoreName}`,
+      `Sheet: ${payload.sheetName} · ${payload.itemName} (Tgl ${payload.day})`,
+    ];
+
+    if (payload.updateStoreSheet) {
+      details.push(
+        `Sheet Store:${payload.editCellValue ? ` Nilai=${payload.primaryVal}` : ''}${payload.markAdjusted ? ' #ff9900 + Note ADJUST BY CC' : ''}`
+      );
+    }
+    if (payload.writeToArfi && findingFile) {
+      details.push(
+        `Master Finding (${payload.targetRegion}): ${payload.findingItem} · ${payload.klasifikasi} · ${payload.status} (${payload.followUp})`
+      );
+    }
+
+    setConfirmation({
+      title: `Konfirmasi Adjust ${payload.sheetName}`,
+      description:
+        'Terapkan penyesuaian ini ke Google Sheets sesuai pilihan Anda?',
+      details,
+      confirmLabel: 'Simpan & Proses',
+      tone: 'blue',
+      onConfirm: async () => {
+        try {
+          if (payload.updateStoreSheet) {
+            const storeRes = await markMatrixDayAdjusted(
+              {
+                spreadsheetId: ssId,
+                sheetName: payload.sheetName,
+                sheetId: payload.sheetId,
+                row: payload.row,
+                colIndices: payload.colIndices,
+                markAdjusted: payload.markAdjusted,
+                comment: payload.comment,
+                primaryVal: payload.editCellValue
+                  ? payload.primaryVal
+                  : undefined,
+                primaryCol: payload.editCellValue
+                  ? payload.primaryCol
+                  : undefined,
+              },
+              token
+            );
+            if (!storeRes.success) {
+              setConfirmation(null);
+              showToast(
+                storeRes.error || `Gagal memperbarui ${payload.sheetName}.`
+              );
+              return;
+            }
+          }
+
+          let arfiMsg = '';
+          if (payload.writeToArfi && findingFile?.id) {
+            const arfiRes = await appendArfiFindingRow(
+              {
+                findingFileId: findingFile.id,
+                targetRegion: payload.targetRegion,
+                year: Number(selectedYear) || new Date().getFullYear(),
+                month: Number(selectedMonth) || new Date().getMonth() + 1,
+                dataDate: payload.dataDate,
+                dateConfirm: payload.dateConfirm,
+                storeName: currentStoreName,
+                klasifikasi: payload.klasifikasi,
+                findingSheet: payload.findingSheet,
+                item: payload.findingItem,
+                status: payload.status,
+                followUp: payload.followUp,
+                evidenceUrl: payload.evidenceUrl,
+              },
+              token
+            );
+            if (!arfiRes.success) {
+              setConfirmation(null);
+              showToast(
+                arfiRes.error || 'Gagal menulis ke Master Daily Finding.'
+              );
+              return;
+            }
+            arfiMsg = ` → Master Finding ${arfiRes.region} baris ${arfiRes.row}`;
+          }
+
+          if (payload.updateStoreSheet) {
+            const setter =
+              payload.kind === 'PENYUSUTAN'
+                ? setPenyusutan
+                : payload.kind === 'VARIANCE'
+                  ? setVariance
+                  : setSoldItem;
+
+            setter((prev) => {
+              let nextRedTotal = 0;
+              const nextItems = prev.items.map((it) => {
+                if (it.row !== payload.row) {
+                  for (const c of Object.values(it.days)) {
+                    if (c.isRedHighlight && !c.adjustedByCc) nextRedTotal++;
+                  }
+                  return it;
+                }
+                const oldCell = it.days[payload.day];
+                const updatedCell = oldCell
+                  ? {
+                      ...oldCell,
+                      valRaw: payload.editCellValue
+                        ? payload.primaryVal
+                        : oldCell.valRaw,
+                      adjustedByCc:
+                        payload.markAdjusted || oldCell.adjustedByCc,
+                      note: payload.markAdjusted
+                        ? `Cost Control [ADJUST BY CC]: ${payload.comment}`
+                        : oldCell.note,
+                    }
+                  : oldCell;
+                const nextDays = updatedCell
+                  ? { ...it.days, [payload.day]: updatedCell }
+                  : it.days;
+                let itemRed = 0;
+                for (const c of Object.values(nextDays)) {
+                  if (c.isRedHighlight && !c.adjustedByCc) {
+                    itemRed++;
+                    nextRedTotal++;
+                  }
+                }
+                const nextAnomalies = it.anomalies.filter(
+                  (a) => a.date !== payload.day
+                );
+                return {
+                  ...it,
+                  days: nextDays,
+                  anomalies: nextAnomalies,
+                  hasAnomaly: nextAnomalies.length > 0,
+                  redHighlightCount: itemRed,
+                  hasRedHighlight: itemRed > 0,
+                };
+              });
+
+              return {
+                ...prev,
+                items: nextItems,
+                anomalies: prev.anomalies.filter(
+                  (a) => !(a.row === payload.row && a.date === payload.day)
+                ),
+                redHighlightCount: nextRedTotal,
+              };
+            });
+          }
+
+          setConfirmation(null);
+          setMatrixAdjustCtx(null);
+          showToast(`Adjust ${payload.sheetName} berhasil${arfiMsg}`);
         } catch (err) {
           setConfirmation(null);
           if (!handleWorkspaceError(err)) {
@@ -1247,43 +1780,31 @@ export default function App() {
             MCU · Mobile Checking Utility
           </span>
 
-          <nav className="hidden md:flex items-center gap-6 text-xs font-medium text-slate-300">
-            <button
-              type="button"
-              onClick={() => setActiveTab('INTITO')}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-                activeTab === 'INTITO' ? 'text-white underline underline-offset-4' : ''
-              }`}
-            >
-              In, TITO
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('WASTE')}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-                activeTab === 'WASTE' ? 'text-white underline underline-offset-4' : ''
-              }`}
-            >
-              Waste
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('PROCESS')}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-                activeTab === 'PROCESS' ? 'text-white underline underline-offset-4' : ''
-              }`}
-            >
-              Process
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('DAILY_SO')}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-                activeTab === 'DAILY_SO' ? 'text-white underline underline-offset-4' : ''
-              }`}
-            >
-              Daily SO
-            </button>
+          <nav className="hidden lg:flex items-center gap-4 text-xs font-medium text-slate-300">
+            {(
+              [
+                ['INTITO', 'In, TITO'],
+                ['WASTE', 'Waste'],
+                ['PROCESS', 'Process'],
+                ['DAILY_SO', 'Daily SO'],
+                ['PENYUSUTAN', 'Penyusutan'],
+                ['VARIANCE', 'Variance'],
+                ['SOLD_ITEM', 'Sold Item'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setActiveTab(key)}
+                className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === key
+                    ? 'text-white underline underline-offset-4'
+                    : ''
+                }`}
+              >
+                {label}
+              </button>
+            ))}
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
@@ -1346,10 +1867,7 @@ export default function App() {
                 onChange={(e) => {
                   const y = e.target.value;
                   setSsId('');
-                  setIntito(EMPTY_TAB('In, TITO'));
-                  setWaste(EMPTY_TAB('Waste - Management'));
-                  setProcessTab(EMPTY_TAB('Process - Management'));
-                  setDailySo(EMPTY_DAILY_SO);
+                  resetAllTabs();
                   if (token) fetchPeriods(token, y, selectedMonth);
                 }}
                 className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-900 outline-none focus:border-blue-500"
@@ -1377,10 +1895,7 @@ export default function App() {
                   onChange={(e) => {
                     const m = Number(e.target.value);
                     setSsId('');
-                    setIntito(EMPTY_TAB('In, TITO'));
-                    setWaste(EMPTY_TAB('Waste - Management'));
-                    setProcessTab(EMPTY_TAB('Process - Management'));
-                    setDailySo(EMPTY_DAILY_SO);
+                    resetAllTabs();
                     if (token) fetchPeriods(token, selectedYear, m);
                   }}
                   className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-900 outline-none focus:border-blue-500"
@@ -1485,10 +2000,62 @@ export default function App() {
           )}
         </section>
 
+        {/* BANNER STORE TERPILIH & TAUTAN BUKA SHEET */}
+        {ssId && (
+          <section className="bg-white border border-slate-200 rounded-2xl px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-slate-500 flex items-center gap-1.5">
+                <span>Data Analysis Store</span>
+                {currentStoreObj?.region && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-semibold text-slate-600">
+                      {currentStoreObj.region}
+                    </span>
+                  </>
+                )}
+                {!isGoogleSheet && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">
+                    .xlsx
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-baseline gap-2.5 mt-0.5">
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
+                  {currentStoreName}
+                </h2>
+                {activeSheetUrl && (
+                  <a
+                    href={activeSheetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs sm:text-sm font-semibold text-blue-600 hover:text-blue-800 underline underline-offset-2"
+                  >
+                    <span>Buka Sheet</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={storeLoading}
+              onClick={() => loadStore(ssId)}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 shrink-0"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${storeLoading ? 'animate-spin' : ''}`}
+              />
+              <span>Muat Ulang</span>
+            </button>
+          </section>
+        )}
+
         {/* SEGMENTED SHEET TABS & FILTER BAR */}
         {ssId && !storeLoading && !storeError && (
           <>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-slate-200/80 p-1 rounded-xl">
+            <div className="flex overflow-x-auto lg:grid lg:grid-cols-7 gap-1.5 bg-slate-200/80 p-1 rounded-xl">
               {(
                 [
                   ['INTITO', 'In, TITO', countPending(intito), false],
@@ -1500,6 +2067,26 @@ export default function App() {
                     dailySo.anomalies.length,
                     dailySo.anomalies.length > 0,
                   ],
+                  [
+                    'PENYUSUTAN',
+                    'Penyusutan',
+                    penyusutan.anomalies.length || penyusutan.redHighlightCount,
+                    penyusutan.anomalies.length > 0 ||
+                      penyusutan.redHighlightCount > 0,
+                  ],
+                  [
+                    'VARIANCE',
+                    'Variance',
+                    variance.anomalies.length || variance.redHighlightCount,
+                    variance.anomalies.length > 0 ||
+                      variance.redHighlightCount > 0,
+                  ],
+                  [
+                    'SOLD_ITEM',
+                    'Sold Item',
+                    soldItem.redHighlightCount,
+                    soldItem.redHighlightCount > 0,
+                  ],
                 ] as const
               ).map(([key, label, cnt, isAlertBadge]) => (
                 <button
@@ -1509,7 +2096,7 @@ export default function App() {
                     setActiveTab(key);
                     setSelectedDate('ALL');
                   }}
-                  className={`min-h-[42px] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap ${
+                  className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 ${
                     activeTab === key
                       ? 'bg-[#0b1220] text-white shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -1517,7 +2104,7 @@ export default function App() {
                 >
                   <span>{label}</span>
                   <span
-                    className={`font-mono-tabular text-xs px-1.5 py-0.5 rounded-md ${
+                    className={`font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md ${
                       isAlertBadge
                         ? 'bg-red-600 text-white'
                         : activeTab === key
@@ -1531,7 +2118,9 @@ export default function App() {
               ))}
             </div>
 
-            {activeTab !== 'DAILY_SO' && (
+            {(activeTab === 'INTITO' ||
+              activeTab === 'WASTE' ||
+              activeTab === 'PROCESS') && (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1581,19 +2170,43 @@ export default function App() {
                     </button>
                   </div>
 
-                  <select
-                    value={selectedDate}
-                    onChange={(e) => setSelectedDate(e.target.value)}
-                    aria-label="Filter tanggal"
-                    className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500"
-                  >
-                    <option value="ALL">Semua Tgl</option>
-                    {curTabData.dates.map((d) => (
-                      <option key={d} value={d}>
-                        Tgl {d}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                    <div className="relative flex-1 sm:w-60">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={itemSearch}
+                        onChange={(e) => setItemSearch(e.target.value)}
+                        placeholder="Cari nama item / anomali..."
+                        aria-label="Cari nama item"
+                        className="w-full min-h-[38px] pl-8 pr-8 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm text-slate-800 outline-none focus:border-blue-500"
+                      />
+                      {itemSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setItemSearch('')}
+                          aria-label="Hapus pencarian item"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-slate-400 hover:text-slate-700"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <select
+                      value={selectedDate}
+                      onChange={(e) => setSelectedDate(e.target.value)}
+                      aria-label="Filter tanggal"
+                      className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500"
+                    >
+                      <option value="ALL">Semua Tgl</option>
+                      {curTabData.dates.map((d) => (
+                        <option key={d} value={d}>
+                          Tgl {d}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 {curTabData.found && (
@@ -1602,15 +2215,59 @@ export default function App() {
                       Menampilkan <strong>{filteredGroups.length}</strong> grup ·{' '}
                       <strong>{totalPendingTab}</strong> item belum CLEAR
                     </div>
-                    <div
-                      className={`font-semibold ${
-                        totalCarTab > 0 ? 'text-red-700' : 'text-emerald-700'
-                      }`}
-                    >
-                      {totalCarTab > 0
-                        ? `${totalCarTab} Anomali CAR terdeteksi`
-                        : 'Bebas Anomali CAR'}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {activeTab === 'WASTE' && hasWasteRetur && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => fetchRta(true)}
+                            disabled={rtaLoading}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold disabled:opacity-60"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 ${
+                                rtaLoading ? 'animate-spin' : ''
+                              }`}
+                            />
+                            <span>Refresh RTA</span>
+                          </button>
+                          <a
+                            href={RTA_SHEET_URL}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold"
+                          >
+                            <span>Sheet RTA</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </>
+                      )}
+                      <div
+                        className={`font-semibold ${
+                          totalCarTab > 0 ? 'text-red-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {totalCarTab > 0
+                          ? `${totalCarTab} Anomali CAR terdeteksi`
+                          : 'Bebas Anomali CAR'}
+                      </div>
                     </div>
+                  </div>
+                )}
+
+                {activeTab === 'WASTE' && hasWasteRetur && rtaError && (
+                  <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Gagal membaca Sheet RTA (pastikan akun Google memiliki
+                      akses): <strong>{rtaError}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => fetchRta(true)}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100"
+                    >
+                      Coba Lagi
+                    </button>
                   </div>
                 )}
               </>
@@ -1623,9 +2280,12 @@ export default function App() {
           <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
             Pilih store di atas untuk mulai mengecek{' '}
             <strong className="text-slate-800">In, TITO</strong>,{' '}
-            <strong className="text-slate-800">Waste - Management</strong>,{' '}
-            <strong className="text-slate-800">Process - Management</strong>, dan{' '}
-            <strong className="text-slate-800">Daily - SO</strong>.
+            <strong className="text-slate-800">Waste</strong>,{' '}
+            <strong className="text-slate-800">Process</strong>,{' '}
+            <strong className="text-slate-800">Daily SO</strong>,{' '}
+            <strong className="text-slate-800">Penyusutan</strong>,{' '}
+            <strong className="text-slate-800">Variance Usage</strong>, dan{' '}
+            <strong className="text-slate-800">Sold Item</strong>.
           </div>
         ) : storeLoading ? (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -1661,10 +2321,98 @@ export default function App() {
               setDailySoAdjustCtx({ item, day, anomaly })
             }
           />
+        ) : activeTab === 'PENYUSUTAN' ? (
+          <MatrixSheetView
+            data={penyusutan}
+            year={selectedYear}
+            month={selectedMonth}
+            isGoogleSheet={isGoogleSheet}
+            onOpenAdjust={(item, day, anomaly) =>
+              setMatrixAdjustCtx({
+                kind: 'PENYUSUTAN',
+                sheetName: penyusutan.sheetName,
+                sheetId: penyusutan.sheetId,
+                item,
+                day,
+                anomaly,
+              })
+            }
+          />
+        ) : activeTab === 'VARIANCE' ? (
+          <MatrixSheetView
+            data={variance}
+            year={selectedYear}
+            month={selectedMonth}
+            isGoogleSheet={isGoogleSheet}
+            onOpenAdjust={(item, day, anomaly) =>
+              setMatrixAdjustCtx({
+                kind: 'VARIANCE',
+                sheetName: variance.sheetName,
+                sheetId: variance.sheetId,
+                item,
+                day,
+                anomaly,
+              })
+            }
+          />
+        ) : activeTab === 'SOLD_ITEM' ? (
+          <MatrixSheetView
+            data={soldItem}
+            year={selectedYear}
+            month={selectedMonth}
+            isGoogleSheet={isGoogleSheet}
+            onOpenAdjust={(item, day, anomaly) =>
+              setMatrixAdjustCtx({
+                kind: 'SOLD_ITEM',
+                sheetName: soldItem.sheetName,
+                sheetId: soldItem.sheetId,
+                item,
+                day,
+                anomaly,
+              })
+            }
+          />
         ) : !curTabData.found ? (
-          <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
-            Sheet <strong className="text-slate-800">{curTabData.sheetName}</strong>{' '}
-            tidak ditemukan di file store ini.
+          <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3">
+            <div className="text-sm text-slate-600">
+              Sheet{' '}
+              <strong className="text-slate-900">{curTabData.sheetName}</strong>{' '}
+              tidak ditemukan di file store ini.
+            </div>
+            {currentStoreObj?.fileName && (
+              <div className="text-xs text-slate-500">
+                File dibuka:{' '}
+                <strong className="text-slate-700">
+                  {currentStoreObj.fileName}
+                </strong>
+              </div>
+            )}
+            {loadedSheetNames.length > 0 && (
+              <div className="text-xs text-slate-500 max-w-xl mx-auto leading-relaxed">
+                Tab tersedia: {loadedSheetNames.join(', ')}
+              </div>
+            )}
+            <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => loadStore(ssId)}
+                className="min-h-[38px] px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Muat Ulang Store</span>
+              </button>
+              {activeSheetUrl && (
+                <a
+                  href={activeSheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[38px] px-4 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <span>Buka Sheet</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
           </div>
         ) : filteredGroups.length === 0 ? (
           <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
@@ -1673,10 +2421,21 @@ export default function App() {
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
             {filteredGroups.map((g) => {
+              const q = itemSearch.trim().toLowerCase();
               const visibleItems = g.items.filter((it) => {
                 if (it.status === 'ADJUST BY CC') return false;
                 if (filterMode === 'CAR') {
-                  return it.hasCarAnomaly && it.status !== 'CLEAR';
+                  if (!it.hasCarAnomaly || it.status === 'CLEAR') return false;
+                }
+                if (q) {
+                  const hit =
+                    it.item.toLowerCase().includes(q) ||
+                    it.kategori.toLowerCase().includes(q) ||
+                    (it.store || g.store || '').toLowerCase().includes(q) ||
+                    it.carIssues.some((issue) =>
+                      issue.toLowerCase().includes(q)
+                    );
+                  if (!hit) return false;
                 }
                 return true;
               });
@@ -1774,16 +2533,30 @@ export default function App() {
                   )}
 
                   <div>
-                    {visibleItems.map((it, idx) => (
-                      <ItemRowCard
-                        key={it.row}
-                        tab={activeTab}
-                        item={it}
-                        indexNumber={idx + 1}
-                        onRequestStatusChange={requestItemStatusChange}
-                        onOpenAdjust={openDirectAdjust}
-                      />
-                    ))}
+                    {visibleItems.map((it, idx) => {
+                      const isWasteRetur =
+                        activeTab === 'WASTE' &&
+                        (isReturCategory(it.kategori) ||
+                          isReturCategory(g.kategori));
+                      const itemRtaMatch = isWasteRetur
+                        ? rtaMatchByRow[it.row] || null
+                        : null;
+                      return (
+                        <ItemRowCard
+                          key={it.row}
+                          tab={activeTab}
+                          item={it}
+                          indexNumber={idx + 1}
+                          rtaMatch={itemRtaMatch}
+                          rtaLoading={isWasteRetur && rtaLoading}
+                          onOpenRtaDetail={(match, targetItem) =>
+                            setRtaModalCtx({ match, item: targetItem })
+                          }
+                          onRequestStatusChange={requestItemStatusChange}
+                          onOpenAdjust={openDirectAdjust}
+                        />
+                      );
+                    })}
                   </div>
 
                   {(activeTab === 'INTITO' ||
@@ -1900,6 +2673,13 @@ export default function App() {
 
       <AdjustModal
         ctx={adjustCtx}
+        storeName={currentStoreName}
+        storeRegion={currentStoreObj?.region || ''}
+        findingFile={findingFile}
+        year={selectedYear}
+        month={selectedMonth}
+        token={token}
+        fallbackOptions={adjustFallbackOptions}
         onClose={() => setAdjustCtx(null)}
         onRequestSaveAdjust={requestSaveAdjust}
       />
@@ -1917,11 +2697,32 @@ export default function App() {
         onRequestSubmit={requestDailySoAdjustSubmit}
       />
 
+      <MatrixAdjustModal
+        ctx={matrixAdjustCtx}
+        storeName={currentStoreName}
+        storeRegion={currentStoreObj?.region || ''}
+        isGoogleSheet={isGoogleSheet}
+        findingFile={findingFile}
+        year={selectedYear}
+        month={selectedMonth}
+        token={token}
+        onClose={() => setMatrixAdjustCtx(null)}
+        onRequestSubmit={requestMatrixAdjustSubmit}
+      />
+
       <FolderSettingsModal
         isOpen={settingsOpen}
         config={folderConfig}
         onSave={handleSaveFolderConfig}
         onClose={() => setSettingsOpen(false)}
+      />
+
+      <RtaDetailModal
+        isOpen={Boolean(rtaModalCtx)}
+        item={rtaModalCtx?.item || null}
+        storeName={currentStoreName}
+        match={rtaModalCtx?.match || null}
+        onClose={() => setRtaModalCtx(null)}
       />
 
       <ConfirmMutationModal

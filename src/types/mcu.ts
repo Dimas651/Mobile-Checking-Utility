@@ -1,4 +1,11 @@
-export type SheetTabKey = 'INTITO' | 'WASTE' | 'PROCESS' | 'DAILY_SO';
+export type SheetTabKey =
+  | 'INTITO'
+  | 'WASTE'
+  | 'PROCESS'
+  | 'DAILY_SO'
+  | 'PENYUSUTAN'
+  | 'VARIANCE'
+  | 'SOLD_ITEM';
 export type FilterMode = 'PENDING' | 'CAR' | 'ALL' | 'CLEAR';
 
 export interface RootFolderConfig {
@@ -155,6 +162,84 @@ export interface DailySoTabData {
   availableDays: number[];
 }
 
+export type MatrixSheetKind = 'PENYUSUTAN' | 'VARIANCE' | 'SOLD_ITEM';
+
+export interface MatrixAnomaly {
+  id: string;
+  row: number;
+  sku: string;
+  category: string;
+  item: string;
+  uom: string;
+  date: number;
+  issue: string;
+  summary?: string;
+  causes: string[];
+  sys?: number;
+  act?: number;
+  qty?: number;
+  pct?: number | null;
+  lossRp?: number;
+  isOveruse?: boolean;
+  equivNote?: string;
+  priceNote?: string;
+  isRedHighlight?: boolean;
+  isCarAnomaly: boolean;
+  recommendedKlasifikasi: string;
+  recommendedFindingSheet: string;
+}
+
+export interface MatrixDayCell {
+  day: number;
+  /** 0-based column indices in the Google Sheet belonging to this day */
+  colIndices: number[];
+  sys?: number;
+  act?: number;
+  qty?: number;
+  pct?: number | null;
+  lamp?: string;
+  valRaw: string;
+  subRaw?: string;
+  sysRaw?: string;
+  actRaw?: string;
+  bgHex?: string;
+  redCols?: number[];
+  isRedHighlight: boolean;
+  adjustedByCc: boolean;
+  note?: string;
+}
+
+export interface MatrixItem {
+  row: number;
+  sku: string;
+  category: string;
+  item: string;
+  uom: string;
+  isRowAdjustedByCc: boolean;
+  days: Record<number, MatrixDayCell>;
+  anomalies: MatrixAnomaly[];
+  hasAnomaly: boolean;
+  redHighlightCount: number;
+  hasRedHighlight: boolean;
+}
+
+export interface MatrixTabData {
+  kind: MatrixSheetKind;
+  found: boolean;
+  sheetName: string;
+  sheetId?: number;
+  items: MatrixItem[];
+  anomalies: MatrixAnomaly[];
+  categories: string[];
+  availableDays: number[];
+  redHighlightCount: number;
+  newArrivals?: Array<{ item: string; dates: number[] }>;
+  rupiahSummary?: {
+    overuseRp: number;
+    underuseRp: number;
+  };
+}
+
 export interface MasterFindingDropdowns {
   klasifikasiList: string[];
   findingSheetList: string[];
@@ -169,10 +254,14 @@ export interface MasterFindingDropdowns {
 export interface StoreCheckDataResult {
   success: boolean;
   isGoogleSheet: boolean;
+  sheetNames?: string[];
   intito: ParsedSheetTab;
   waste: ParsedSheetTab;
   process: ParsedSheetTab;
   dailySo: DailySoTabData;
+  penyusutan: MatrixTabData;
+  variance: MatrixTabData;
+  soldItem: MatrixTabData;
   error?: string;
 }
 
@@ -208,3 +297,60 @@ export interface PendingMutationConfirmation {
   tone: 'green' | 'amber' | 'red' | 'blue';
   onConfirm: () => Promise<void>;
 }
+
+export interface AdjustFieldOptions {
+  kategori: string[];
+  store: string[];
+  item: string[];
+  uom: string[];
+  uomIn?: string[];
+  uomOut?: string[];
+}
+
+export type RtaStatus = 'Approved' | 'Menunggu Approval' | 'Belum Follow Up';
+
+export type RtaMatchType =
+  | 'APPROVED'
+  | 'MENUNGGU_APPROVAL'
+  | 'BELUM_FOLLOW_UP'
+  | 'QTY_MISMATCH'
+  | 'NOT_FOUND';
+
+export interface RtaRow {
+  row: number;
+  timestamp: string;
+  area: string;
+  kategori: string;
+  outlet: string;
+  jenis: 'Retur' | 'Issue Kualitas' | 'Retur + Issue';
+  pic: string;
+  jabatan: string;
+  tglPO: string;
+  tglDatang: string;
+  item: string;
+  qtySebelumnya: string;
+  qty: string;
+  qtyNumeric: number | null;
+  alasanDetail: string;
+  alasanRetur: string;
+  kategoriIssue: string;
+  deskripsi: string;
+  followUp: string;
+  approved: boolean;
+  status: RtaStatus;
+  progress: string;
+  images: string[];
+  fotoIds: string[];
+  buktiReturIds: string[];
+  buktiIssueIds: string[];
+}
+
+export interface RtaMatchResult {
+  matchType: RtaMatchType;
+  wasteQty: number | null;
+  wasteQtyRaw: string;
+  matchedRow: RtaRow | null;
+  candidates: RtaRow[];
+  qtyDiff: number | null;
+}
+

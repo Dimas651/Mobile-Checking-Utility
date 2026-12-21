@@ -2,16 +2,23 @@ import { useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  Loader2,
   MessageSquare,
   SlidersHorizontal,
   XCircle,
 } from 'lucide-react';
-import type { CheckItem, SheetTabKey } from '../types/mcu';
+import type { CheckItem, RtaMatchResult, SheetTabKey } from '../types/mcu';
 
 interface ItemRowCardProps {
   tab: SheetTabKey;
   item: CheckItem;
   indexNumber: number;
+  rtaMatch?: RtaMatchResult | null;
+  rtaLoading?: boolean;
+  onOpenRtaDetail?: (match: RtaMatchResult, item: CheckItem) => void;
   onRequestStatusChange: (
     tab: SheetTabKey,
     row: number,
@@ -25,6 +32,9 @@ export function ItemRowCard({
   tab,
   item,
   indexNumber,
+  rtaMatch,
+  rtaLoading,
+  onOpenRtaDetail,
   onRequestStatusChange,
   onOpenAdjust,
 }: ItemRowCardProps) {
@@ -137,6 +147,118 @@ export function ItemRowCard({
             <div className="mt-2 inline-flex items-start gap-1.5 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1 text-xs text-amber-900">
               <MessageSquare className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <span>{item.comment}</span>
+            </div>
+          )}
+
+          {(rtaLoading || rtaMatch) && (
+            <div className="mt-2">
+              {rtaLoading ? (
+                <div className="inline-flex items-center gap-1.5 rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-xs text-slate-600">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
+                  <span>Mengecek status approval RTA...</span>
+                </div>
+              ) : rtaMatch ? (
+                <div
+                  className={`rounded-lg border px-2.5 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                    rtaMatch.matchType === 'APPROVED'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : rtaMatch.matchType === 'MENUNGGU_APPROVAL' ||
+                          rtaMatch.matchType === 'QTY_MISMATCH'
+                        ? 'bg-amber-50 border-amber-200 text-amber-900'
+                        : 'bg-red-50 border-red-200 text-red-900'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      {rtaMatch.matchType === 'APPROVED' ? (
+                        <>
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span>
+                            Retur Approved (Ceklis ✓)
+                            {rtaMatch.matchedRow
+                              ? ` · Brs #${rtaMatch.matchedRow.row}`
+                              : ''}
+                          </span>
+                        </>
+                      ) : rtaMatch.matchType === 'MENUNGGU_APPROVAL' ? (
+                        <>
+                          <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                          <span>
+                            Menunggu Approval RTA
+                            {rtaMatch.matchedRow
+                              ? ` · Brs #${rtaMatch.matchedRow.row}`
+                              : ''}
+                          </span>
+                        </>
+                      ) : rtaMatch.matchType === 'QTY_MISMATCH' ? (
+                        <>
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                          <span>
+                            QTY RTA Berbeda (RTA:{' '}
+                            <span className="font-mono-tabular">
+                              {rtaMatch.matchedRow?.qty || '-'}
+                            </span>
+                            )
+                          </span>
+                        </>
+                      ) : rtaMatch.matchType === 'BELUM_FOLLOW_UP' ? (
+                        <>
+                          <XCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                          <span>
+                            Belum Follow Up di RTA
+                            {rtaMatch.matchedRow
+                              ? ` · Brs #${rtaMatch.matchedRow.row}`
+                              : ''}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <XCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                          <span>Belum Ada Pengajuan di RTA</span>
+                        </>
+                      )}
+                    </div>
+
+                    {rtaMatch.matchType === 'MENUNGGU_APPROVAL' &&
+                      rtaMatch.matchedRow?.followUp && (
+                        <div className="text-[11px] text-amber-800 line-clamp-1">
+                          FU: {rtaMatch.matchedRow.followUp}
+                        </div>
+                      )}
+
+                    {rtaMatch.matchType === 'QTY_MISMATCH' &&
+                      rtaMatch.matchedRow && (
+                        <div className="text-[11px] text-amber-800">
+                          Status RTA:{' '}
+                          <strong>
+                            {rtaMatch.matchedRow.approved
+                              ? 'Approved (Ceklis ✓)'
+                              : rtaMatch.matchedRow.status}
+                          </strong>
+                          {` · Brs #${rtaMatch.matchedRow.row}`}
+                        </div>
+                      )}
+
+                    {rtaMatch.matchType === 'APPROVED' &&
+                      rtaMatch.matchedRow?.progress && (
+                        <div className="text-[11px] text-emerald-800">
+                          {rtaMatch.matchedRow.progress}
+                        </div>
+                      )}
+                  </div>
+
+                  {rtaMatch.matchedRow && onOpenRtaDetail && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenRtaDetail(rtaMatch, item)}
+                      className="shrink-0 px-2 py-1 rounded-md bg-white/90 hover:bg-white border border-current/20 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
+                    >
+                      <span>Lihat RTA</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              ) : null}
             </div>
           )}
         </div>

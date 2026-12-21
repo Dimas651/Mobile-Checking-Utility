@@ -23,6 +23,8 @@ export interface DailySoAdjustSubmitPayload {
   itemName: string;
   utuhVal: string;
   potongVal: string;
+  utuhChanged: boolean;
+  potongChanged: boolean;
   updateStoreSheet: boolean;
   markAdjusted: boolean;
   comment: string;
@@ -228,6 +230,24 @@ export function DailySoAdjustModal({
         return;
       }
     }
+    const cell = ctx.item.days[ctx.day];
+    const origUtuh = cell ? cell.utuh : 0;
+    const origPotong = cell ? cell.potong : 0;
+    const parseVal = (raw: string) => {
+      const s = String(raw ?? '').replace(',', '.').trim();
+      return s === '' ? 0 : parseFloat(s);
+    };
+    const nextUtuhNum = parseVal(utuhVal);
+    const nextPotongNum = parseVal(potongVal);
+    const utuhChanged =
+      !isNaN(nextUtuhNum)
+        ? Math.abs(nextUtuhNum - origUtuh) > 1e-6
+        : String(utuhVal).trim() !== String(origUtuh);
+    const potongChanged =
+      !isNaN(nextPotongNum)
+        ? Math.abs(nextPotongNum - origPotong) > 1e-6
+        : String(potongVal).trim() !== String(origPotong);
+
     setFormError(null);
     onRequestSubmit({
       row: ctx.item.row,
@@ -235,6 +255,8 @@ export function DailySoAdjustModal({
       itemName: ctx.item.item,
       utuhVal,
       potongVal,
+      utuhChanged,
+      potongChanged,
       updateStoreSheet,
       markAdjusted,
       comment: comment.trim(),
@@ -314,34 +336,68 @@ export function DailySoAdjustModal({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  QTY Utuh ({ctx.item.uomUtuh || '-'})
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  disabled={!updateStoreSheet}
-                  value={utuhVal}
-                  onChange={(e) => setUtuhVal(e.target.value)}
-                  className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white disabled:bg-slate-100 text-sm font-mono-tabular font-semibold outline-none focus:border-blue-500"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  QTY Potong ({ctx.item.uomPotong || '-'})
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  disabled={!updateStoreSheet}
-                  value={potongVal}
-                  onChange={(e) => setPotongVal(e.target.value)}
-                  className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white disabled:bg-slate-100 text-sm font-mono-tabular font-semibold outline-none focus:border-blue-500"
-                />
-              </div>
-            </div>
+            {(() => {
+              const cell = ctx.item.days[ctx.day];
+              const origUtuh = cell ? cell.utuh : 0;
+              const origPotong = cell ? cell.potong : 0;
+              const nextUtuhNum = parseFloat(String(utuhVal ?? '').replace(',', '.').trim() || '0');
+              const nextPotongNum = parseFloat(String(potongVal ?? '').replace(',', '.').trim() || '0');
+              const isUtuhDirty = !isNaN(nextUtuhNum)
+                ? Math.abs(nextUtuhNum - origUtuh) > 1e-6
+                : String(utuhVal).trim() !== String(origUtuh);
+              const isPotongDirty = !isNaN(nextPotongNum)
+                ? Math.abs(nextPotongNum - origPotong) > 1e-6
+                : String(potongVal).trim() !== String(origPotong);
+
+              return (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="flex items-center justify-between gap-1 text-xs font-semibold text-slate-600 mb-1">
+                      <span>QTY Utuh ({ctx.item.uomUtuh || '-'})</span>
+                      {updateStoreSheet && markAdjusted && isUtuhDirty && (
+                        <span className="text-[10px] font-semibold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">
+                          Diwarnai
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      disabled={!updateStoreSheet}
+                      value={utuhVal}
+                      onChange={(e) => setUtuhVal(e.target.value)}
+                      className={`w-full min-h-[40px] px-3 py-1.5 rounded-lg border bg-white disabled:bg-slate-100 text-sm font-mono-tabular font-semibold outline-none focus:border-blue-500 ${
+                        updateStoreSheet && markAdjusted && isUtuhDirty
+                          ? 'border-amber-400 bg-amber-50/40'
+                          : 'border-slate-300'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label className="flex items-center justify-between gap-1 text-xs font-semibold text-slate-600 mb-1">
+                      <span>QTY Potong ({ctx.item.uomPotong || '-'})</span>
+                      {updateStoreSheet && markAdjusted && isPotongDirty && (
+                        <span className="text-[10px] font-semibold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">
+                          Diwarnai
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      disabled={!updateStoreSheet}
+                      value={potongVal}
+                      onChange={(e) => setPotongVal(e.target.value)}
+                      className={`w-full min-h-[40px] px-3 py-1.5 rounded-lg border bg-white disabled:bg-slate-100 text-sm font-mono-tabular font-semibold outline-none focus:border-blue-500 ${
+                        updateStoreSheet && markAdjusted && isPotongDirty
+                          ? 'border-amber-400 bg-amber-50/40'
+                          : 'border-slate-300'
+                      }`}
+                    />
+                  </div>
+                </div>
+              );
+            })()}
 
             {updateStoreSheet && (
               <>
@@ -353,8 +409,8 @@ export function DailySoAdjustModal({
                     className="w-4 h-4 accent-amber-500"
                   />
                   <span>
-                    Warnai sel oranye (#ff9900) &amp; tulis Note{' '}
-                    <strong>ADJUST BY CC</strong>
+                    Warnai sel <strong>yang diubah saja</strong> oranye (#ff9900)
+                    &amp; tulis Note <strong>ADJUST BY CC</strong>
                   </span>
                 </label>
                 <div>

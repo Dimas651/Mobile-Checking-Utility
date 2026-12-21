@@ -30,7 +30,17 @@ export interface SheetDataModel {
   notes: string[][];
   /** keyed by `${row0}:${col0}` */
   cellComments?: Record<string, CellCommentInfo>;
+  /** keyed by `${row0}:${col0}` -> '#rrggbb' for non-white cells */
+  cellBgColors?: Record<string, string>;
   merges: MergeRange1Based[];
+}
+
+export function isRedHighlightHex(hex?: string): boolean {
+  if (!hex || !/^#[0-9a-f]{6}$/i.test(hex)) return false;
+  const r = parseInt(hex.slice(1, 3), 16) / 255;
+  const g = parseInt(hex.slice(3, 5), 16) / 255;
+  const b = parseInt(hex.slice(5, 7), 16) / 255;
+  return r >= 0.5 && r - g >= 0.14 && r - b >= 0.14 && Math.abs(g - b) <= 0.25;
 }
 
 export interface WorkbookModel {
@@ -52,6 +62,13 @@ interface GoogleSheetCellData {
     boolValue?: boolean;
   };
   note?: string;
+  effectiveFormat?: {
+    backgroundColor?: {
+      red?: number;
+      green?: number;
+      blue?: number;
+    };
+  };
 }
 
 interface GoogleSheetGridRange {
@@ -118,7 +135,7 @@ export async function loadStoreWorkbook(
   if (mimeType === MIME_GOOGLE_SHEETS) {
     let data: GoogleSheetResponse;
     const fieldsWithComments = encodeURIComponent(
-      'spreadsheetId,comments(commentId,anchorId,status,headPost(content)),sheets(properties(sheetId,title),commentAnchors(anchorId,range),merges,data.rowData.values(formattedValue,effectiveValue,note))'
+      'spreadsheetId,comments(commentId,anchorId,status,headPost(content)),sheets(properties(sheetId,title),commentAnchors(anchorId,range),merges,data.rowData.values(formattedValue,effectiveValue,note,effectiveFormat.backgroundColor))'
     );
     const urlWithComments = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(fileId)}?includeGridData=true&commentsViewMode=COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS&fields=${fieldsWithComments}`;
 
@@ -127,10 +144,13 @@ export async function loadStoreWorkbook(
         urlWithComments,
         token
       );
+      if (!Array.isArray(data.sheets) || data.sheets.length === 0) {
+        throw new Error('Empty sheets in comments response');
+      }
     } catch (err) {
       if (err instanceof WorkspaceAuthError) throw err;
       const fallbackFields = encodeURIComponent(
-        'spreadsheetId,sheets(properties(sheetId,title),merges,data.rowData.values(formattedValue,effectiveValue,note))'
+        'spreadsheetId,sheets(properties(sheetId,title),merges,data.rowData.values(formattedValue,effectiveValue,note,effectiveFormat.backgroundColor))'
       );
       const fallbackUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(fileId)}?includeGridData=true&fields=${fallbackFields}`;
       data = await fetchWorkspaceJson<GoogleSheetResponse>(fallbackUrl, token);
@@ -158,6 +178,12 @@ export async function loadStoreWorkbook(
       const values: Array<Array<string | number>> = [];
       const displayValues: string[][] = [];
       const notes: string[][] = [];
+      const cellBgColors: Record<string, string> = {};
+
+      const toHexByte = (n: number) =>
+        Math.max(0, Math.min(255, Math.round(n * 255)))
+          .toString(16)
+          .padStart(2, '0');
 
       for (let rIdx = 0; rIdx < rowData.length; rIdx++) {
         const cells = rowData[rIdx]?.values || [];
@@ -179,6 +205,22 @@ export async function loadStoreWorkbook(
           vRow.push(raw);
           dRow.push(disp);
           nRow.push(cell?.note || '');
+
+          const bg = cell?.effectiveFormat?.backgroundColor;
+          if (
+            bg &&
+            (bg.red !== undefined ||
+              bg.green !== undefined ||
+              bg.blue !== undefined)
+          ) {
+            const r = bg.red ?? 0;
+            const g = bg.green ?? 0;
+            const b = bg.blue ?? 0;
+            if (!(r > 0.98 && g > 0.98 && b > 0.98)) {
+              cellBgColors[`${rIdx}:${cIdx}`] =
+                `#${toHexByte(r)}${toHexByte(g)}${toHexByte(b)}`;
+            }
+          }
         }
         values.push(vRow);
         displayValues.push(dRow);
@@ -234,6 +276,7 @@ export async function loadStoreWorkbook(
         displayValues: displayValues.slice(0, lastRow),
         notes: notes.slice(0, lastRow),
         cellComments,
+        cellBgColors,
         merges,
       };
     });

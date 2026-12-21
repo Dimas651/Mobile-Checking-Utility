@@ -8,7 +8,7 @@ import type {
 import { fetchWorkspaceJson } from './config';
 import type { SheetDataModel, WorkbookModel } from './sheetReader';
 
-function cleanItemNameCAR(name: string): string {
+export function cleanItemNameCAR(name: string): string {
   if (!name) return '';
   return String(name)
     .toLowerCase()
@@ -480,6 +480,8 @@ export async function updateDailySoCells(
     utuhVal?: string | number;
     potongVal?: string | number;
     markAdjusted?: boolean;
+    markUtuhAdjusted?: boolean;
+    markPotongAdjusted?: boolean;
     comment?: string;
   },
   token: string
@@ -512,7 +514,10 @@ export async function updateDailySoCells(
       ? `Cost Control [ADJUST BY CC]: ${noteBody}`
       : 'Cost Control [ADJUST BY CC]: Disesuaikan melalui MCU.';
 
-    const buildCell = (val: string | number | undefined) => {
+    const buildCell = (
+      val: string | number | undefined,
+      shouldMark: boolean
+    ) => {
       const str = String(val ?? '').replace(',', '.').trim();
       const num = str === '' ? NaN : parseFloat(str);
       const userEnteredValue = !isNaN(num)
@@ -522,7 +527,7 @@ export async function updateDailySoCells(
       const fields = ['userEnteredValue'];
       const cellData: Record<string, unknown> = { userEnteredValue };
 
-      if (payload.markAdjusted !== false) {
+      if (shouldMark) {
         cellData.userEnteredFormat = { backgroundColor: ADJUST_ORANGE };
         cellData.note = noteText;
         fields.push('userEnteredFormat.backgroundColor', 'note');
@@ -534,7 +539,11 @@ export async function updateDailySoCells(
     const requests: Array<Record<string, unknown>> = [];
 
     if (payload.utuhVal !== undefined) {
-      const { cellData, fields } = buildCell(payload.utuhVal);
+      const markUtuh =
+        payload.markUtuhAdjusted !== undefined
+          ? payload.markUtuhAdjusted
+          : payload.markAdjusted !== false;
+      const { cellData, fields } = buildCell(payload.utuhVal, markUtuh);
       requests.push({
         updateCells: {
           range: {
@@ -551,7 +560,11 @@ export async function updateDailySoCells(
     }
 
     if (payload.potongVal !== undefined) {
-      const { cellData, fields } = buildCell(payload.potongVal);
+      const markPotong =
+        payload.markPotongAdjusted !== undefined
+          ? payload.markPotongAdjusted
+          : payload.markAdjusted !== false;
+      const { cellData, fields } = buildCell(payload.potongVal, markPotong);
       requests.push({
         updateCells: {
           range: {

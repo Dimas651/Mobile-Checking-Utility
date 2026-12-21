@@ -46,8 +46,10 @@ async function resolveImgurPreviewServer(rawUrl: string): Promise<{
     const images: string[] = [];
     const seen = new Set<string>();
     const addImg = (u?: string) => {
-      if (!u) return;
-      const normalized = u.split('?')[0].replace(/^http:/i, 'https:');
+      const cleaned = String(u || '').trim();
+      if (!cleaned) return;
+      const normalized = cleaned.split('?')[0].trim().replace(/^http:/i, 'https:');
+      if (!/^https?:\/\//i.test(normalized)) return;
       if (!seen.has(normalized)) {
         seen.add(normalized);
         images.push(normalized);

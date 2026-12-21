@@ -154,6 +154,148 @@ export function resolveArfiDailySoItem(
   return cleanRaw;
 }
 
+/**
+ * Mencocokkan nama item dari Penyusutan, Variance Usage, atau Sold Item
+ * dengan daftar dropdown kolom G di Master Finding mengikuti resolveDropdownItem_ di ARFI Code.gs.
+ */
+export function resolveArfiMatrixItem(
+  rawItem: string,
+  findingSheet: string,
+  category: string,
+  itemList: string[],
+  uom = ''
+): string {
+  const cleanRaw = String(rawItem || '').trim();
+  if (!cleanRaw) return '';
+
+  const cleanUom = String(uom || '').trim();
+  const itemUpper = normalizeArfiKey(cleanRaw);
+  const sheetNorm = normalizeArfiKey(findingSheet);
+  const catNorm = normalizeArfiKey(category);
+  const isGramCemilan =
+    catNorm === 'CEMILAN' &&
+    (itemUpper === 'SINGKONG' || itemUpper === 'KENTANG GORENG');
+
+  const candidates: string[] = [];
+
+  if (sheetNorm === 'KITCHEN SUPPLIES SO') {
+    candidates.push(cleanRaw);
+    if (cleanUom) candidates.push(`${cleanRaw} (${cleanUom})`);
+  } else if (sheetNorm === 'PENYUSUTAN') {
+    candidates.push(`${cleanRaw} (Utuh)`);
+    candidates.push(cleanRaw);
+    candidates.push(`${cleanRaw} (Potong)`);
+  } else if (sheetNorm === 'ANALYSIS USAGE' || sheetNorm.includes('VARIANCE')) {
+    if (itemUpper === 'PISANG') {
+      candidates.push(`${cleanRaw} (Utuh)`);
+      candidates.push(`${cleanRaw} (Potong)`);
+      candidates.push(cleanRaw);
+    } else if (catNorm === 'BUAH POTONG' || catNorm === 'BUAH FROZEN') {
+      candidates.push(`${cleanRaw} (Potong)`);
+      candidates.push(cleanRaw);
+    } else if (catNorm === 'BUAH PERAS') {
+      candidates.push(`${cleanRaw} (Air)`);
+      candidates.push(`${cleanRaw} Potong`);
+      candidates.push(`${cleanRaw} (Utuh)`);
+      candidates.push(cleanRaw);
+    } else if (catNorm === 'CEMILAN') {
+      if (isGramCemilan) {
+        candidates.push(`${cleanRaw} (Gram)`);
+        candidates.push(cleanRaw);
+      } else {
+        candidates.push(`${cleanRaw} (Pcs)`);
+        candidates.push(cleanRaw);
+      }
+    } else if (catNorm === 'NEW PRODUCT DEVELOPMENT' || catNorm === 'NPD') {
+      if (
+        itemUpper === 'BAKMIE' ||
+        itemUpper === 'BAKSO' ||
+        itemUpper === 'TAHU WALIK'
+      ) {
+        candidates.push(`${cleanRaw} (Pcs)`);
+        candidates.push(cleanRaw);
+      } else if (itemUpper === 'DAGING KELAPA') {
+        candidates.push(`${cleanRaw} (Kg)`);
+        candidates.push(cleanRaw);
+      } else if (itemUpper === 'KURMA') {
+        candidates.push(`${cleanRaw} (Gram)`);
+        candidates.push(cleanRaw);
+      } else {
+        candidates.push(cleanRaw);
+        candidates.push(`${cleanRaw} (Pack)`);
+        candidates.push(`${cleanRaw} (Pcs)`);
+        candidates.push(`${cleanRaw} (Gram)`);
+        candidates.push(`${cleanRaw} (Ml)`);
+        candidates.push(`${cleanRaw} (Kg)`);
+        candidates.push(`${cleanRaw} (Potong)`);
+      }
+    } else {
+      candidates.push(cleanRaw);
+      candidates.push(`${cleanRaw} (Pcs)`);
+      candidates.push(`${cleanRaw} (Gram)`);
+      candidates.push(`${cleanRaw} (Kg)`);
+      candidates.push(`${cleanRaw} (Ml)`);
+      candidates.push(`${cleanRaw} (Potong)`);
+      candidates.push(`${cleanRaw} (Utuh)`);
+    }
+  } else {
+    candidates.push(cleanRaw);
+    if (cleanUom) candidates.push(`${cleanRaw} (${cleanUom})`);
+  }
+
+  if (!itemList || itemList.length === 0) {
+    return candidates[0];
+  }
+
+  const lookup = buildDropdownLookup(itemList);
+  for (const c of candidates) {
+    const found = lookup.exactMap[normalizeArfiKey(c)];
+    if (found) return found;
+  }
+
+  const baseKey = normalizeArfiKey(cleanRaw.replace(/\(.*?\)/g, ''));
+  let preferredSuffix =
+    sheetNorm === 'PENYUSUTAN' || itemUpper === 'PISANG'
+      ? 'UTUH'
+      : sheetNorm === 'ANALYSIS USAGE'
+        ? 'POTONG'
+        : '';
+
+  if (catNorm === 'CEMILAN') {
+    preferredSuffix = isGramCemilan ? 'GRAM' : 'PCS';
+  } else if (catNorm === 'NEW PRODUCT DEVELOPMENT' || catNorm === 'NPD') {
+    if (
+      itemUpper === 'BAKMIE' ||
+      itemUpper === 'BAKSO' ||
+      itemUpper === 'TAHU WALIK'
+    ) {
+      preferredSuffix = 'PCS';
+    } else if (itemUpper === 'DAGING KELAPA') {
+      preferredSuffix = 'KG';
+    } else if (itemUpper === 'KURMA') {
+      preferredSuffix = 'GRAM';
+    }
+  }
+
+  if (baseKey) {
+    const partialMatches = itemList.filter((opt) => {
+      const optKey = normalizeArfiKey(opt);
+      return optKey === baseKey || optKey.startsWith(`${baseKey} `);
+    });
+    if (partialMatches.length > 0) {
+      if (preferredSuffix) {
+        const prefHit = partialMatches.find((opt) =>
+          normalizeArfiKey(opt).includes(preferredSuffix)
+        );
+        if (prefHit) return prefHit;
+      }
+      return partialMatches[0];
+    }
+  }
+
+  return cleanRaw;
+}
+
 interface DataValidationRule {
   condition?: {
     type?: string;

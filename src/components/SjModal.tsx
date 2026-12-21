@@ -77,10 +77,14 @@ export function SjModal({
 
     const cached = imgCache[modalImgUrl];
     if (cached) {
+      const validCached = cached.filter(
+        (u) => typeof u === 'string' && u.trim().length > 0
+      );
       setImages((prev) =>
-        prev.length === cached.length && prev.every((u, i) => u === cached[i])
+        prev.length === validCached.length &&
+        prev.every((u, i) => u === validCached[i])
           ? prev
-          : cached
+          : validCached
       );
       setLoading(false);
       return;
@@ -91,12 +95,15 @@ export function SjModal({
     resolveImgurPreview(modalImgUrl)
       .then((res) => {
         if (cancelled) return;
-        if (!res.success || !res.images?.length) {
+        const validImages = (res.images || []).filter(
+          (u) => typeof u === 'string' && u.trim().length > 0
+        );
+        if (!res.success || !validImages.length) {
           setErrorMsg(res.error || 'Gagal memuat gambar.');
           setImages([]);
         } else {
-          onCacheImages(modalImgUrl, res.images);
-          setImages(res.images);
+          onCacheImages(modalImgUrl, validImages);
+          setImages(validImages);
         }
       })
       .catch((err: unknown) => {
@@ -231,7 +238,9 @@ export function SjModal({
               </a>
             </div>
           ) : (
-            images.map((u) => {
+            images
+              .filter((u) => typeof u === 'string' && u.trim().length > 0)
+              .map((u) => {
               const nat = naturalSizes[u] || { w: 800, h: 600 };
               const visNatW = isQuarterTurn ? nat.h : nat.w;
               const visNatH = isQuarterTurn ? nat.w : nat.h;

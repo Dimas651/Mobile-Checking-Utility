@@ -8,7 +8,10 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { resolveImgurPreview } from '../services/evidenceService';
+import {
+  resolveImgurPreview,
+  simplifyUOMCAR,
+} from '../services/evidenceService';
 import type {
   CheckGroup,
   CompareRow,
@@ -79,7 +82,10 @@ function CompareSjBox({
   useEffect(() => {
     if (!url || !url.startsWith('http')) return;
     if (imgCache[url]) {
-      setImgs(imgCache[url]);
+      const validCached = imgCache[url].filter(
+        (u) => typeof u === 'string' && u.trim().length > 0
+      );
+      setImgs(validCached);
       setLoading(false);
       return;
     }
@@ -88,11 +94,15 @@ function CompareSjBox({
     resolveImgurPreview(url)
       .then((res) => {
         if (cancelled) return;
-        if (!res.success || !res.images?.length) {
+        const validImages = (res.images || []).filter(
+          (u) => typeof u === 'string' && u.trim().length > 0
+        );
+        if (!res.success || !validImages.length) {
           setErr(res.error || 'Gagal memuat foto.');
+          setImgs([]);
         } else {
-          onCacheImages(url, res.images);
-          setImgs(res.images);
+          onCacheImages(url, validImages);
+          setImgs(validImages);
         }
       })
       .catch((e: unknown) => {
@@ -133,9 +143,21 @@ function CompareSjBox({
     );
   }
 
+  const validImgs = imgs.filter(
+    (u) => typeof u === 'string' && u.trim().length > 0
+  );
+
+  if (validImgs.length === 0) {
+    return (
+      <div className="bg-slate-950 text-red-300 text-xs p-4 text-center">
+        Gagal memuat foto surat jalan.
+      </div>
+    );
+  }
+
   return (
     <div className="bg-slate-950 p-3 flex flex-col items-center gap-3 overflow-auto max-h-[420px]">
-      {imgs.map((u) => (
+      {validImgs.map((u) => (
         <img
           key={u}
           src={u}
@@ -207,21 +229,30 @@ export function CompareModal({
     ? opp?.name || group.store
     : currentStoreName;
 
-  const oppRelevant = oppRows.filter((r) => {
+  const expectedOppKat = isCurrentSender ? 'Transfer IN' : 'Transfer OUT';
+
+  const oppSameStoreAndDate = oppRows.filter((r) => {
     const storeMatch = isMatchingCurrentStore(
       r.store,
       currentStoreName,
       stores,
       currentSsId
     );
-    const isOppSender =
-      /OUT|TO/i.test(r.kategori) && !/IN/i.test(r.kategori);
-    const directionMatch = isCurrentSender !== isOppSender;
     const dateMatch =
       Number(r.date) === dNum ||
       (!isNaN(dNum) && Math.abs(Number(r.date) - dNum) <= 1);
-    return storeMatch && directionMatch && dateMatch;
+    return storeMatch && dateMatch;
   });
+
+  const isRowSender = (kat: string) =>
+    /OUT|TO/i.test(kat) && !/IN/i.test(kat);
+
+  const oppRelevant = oppSameStoreAndDate.filter(
+    (r) => isCurrentSender !== isRowSender(r.kategori)
+  );
+  const oppSameDir = oppSameStoreAndDate.filter(
+    (r) => isCurrentSender === isRowSender(r.kategori)
+  );
 
   const usedOppRows = new Set<number>();
   const matchedOppRowNums: number[] = [];
@@ -229,40 +260,59 @@ export function CompareModal({
   const currentRowNums: number[] = [];
   let hasMissingOpponentItem = false;
   let hasDiffQty = false;
+  let hasDirectionMismatch = false;
+  let sampleMismatchKat = '';
+
+  const findMatchInPool = (
+    pool: CompareRow[],
+    itFull: string,
+    itBase: string,
+    itUom: string
+  ): CompareRow | null =>
+    pool.find(
+      (r) =>
+        Number(r.date) === dNum &&
+        normItemFull(r.item) === itFull &&
+        simplifyUOMCAR(String(r.uom || '')) === itUom
+    ) ||
+    pool.find(
+      (r) =>
+        Number(r.date) === dNum &&
+        normItemBase(r.item) === itBase &&
+        simplifyUOMCAR(String(r.uom || '')) === itUom
+    ) ||
+    pool.find((r) => {
+      const rb = normItemBase(r.item);
+      return (
+        Number(r.date) === dNum &&
+        (rb === itBase || rb.includes(itBase) || itBase.includes(rb))
+      );
+    }) ||
+    pool.find((r) => {
+      const rb = normItemBase(r.item);
+      return rb === itBase || rb.includes(itBase) || itBase.includes(rb);
+    }) ||
+    null;
 
   const computedPairs = group.items.map((it, idx) => {
     currentRowNums.push(it.row);
 
     const itFull = normItemFull(it.item);
     const itBase = normItemBase(it.item);
-    const itUom = String(it.uom || '').toUpperCase().trim();
+    const itUom = simplifyUOMCAR(String(it.uom || ''));
 
-    const available = oppRelevant.filter((r) => !usedOppRows.has(r.row));
+    const availableOpposite = oppRelevant.filter(
+      (r) => !usedOppRows.has(r.row)
+    );
+    const availableSameDir = oppSameDir.filter((r) => !usedOppRows.has(r.row));
+
     const match =
-      available.find(
-        (r) =>
-          Number(r.date) === dNum &&
-          normItemFull(r.item) === itFull &&
-          String(r.uom || '').toUpperCase().trim() === itUom
-      ) ||
-      available.find(
-        (r) =>
-          Number(r.date) === dNum &&
-          normItemBase(r.item) === itBase &&
-          String(r.uom || '').toUpperCase().trim() === itUom
-      ) ||
-      available.find((r) => {
-        const rb = normItemBase(r.item);
-        return (
-          Number(r.date) === dNum &&
-          (rb === itBase || rb.includes(itBase) || itBase.includes(rb))
-        );
-      }) ||
-      available.find((r) => {
-        const rb = normItemBase(r.item);
-        return rb === itBase || rb.includes(itBase) || itBase.includes(rb);
-      }) ||
-      null;
+      findMatchInPool(availableOpposite, itFull, itBase, itUom) ||
+      findMatchInPool(availableSameDir, itFull, itBase, itUom);
+
+    const isSameDirMismatch = Boolean(
+      match && isCurrentSender === isRowSender(match.kategori)
+    );
 
     if (match) {
       usedOppRows.add(match.row);
@@ -274,27 +324,41 @@ export function CompareModal({
       hasMissingOpponentItem = true;
     }
 
+    if (isSameDirMismatch && match) {
+      hasDirectionMismatch = true;
+      if (!sampleMismatchKat) sampleMismatchKat = match.kategori;
+    }
+
     if (match && Number(match.qty) !== Number(it.qty)) {
       hasDiffQty = true;
     }
 
+    const oppKatTag =
+      isSameDirMismatch && match ? ` · ${match.kategori}` : '';
+
     const senderQtyText = isCurrentSender
       ? `${it.qty} ${it.uom}`
       : match
-        ? `${match.qty} ${match.uom} (Tgl ${match.date})`
+        ? `${match.qty} ${match.uom} (Tgl ${match.date}${oppKatTag})`
         : 'Belum diinput';
     const receiverQtyText = isCurrentSender
       ? match
-        ? `${match.qty} ${match.uom} (Tgl ${match.date})`
+        ? `${match.qty} ${match.uom} (Tgl ${match.date}${oppKatTag})`
         : 'Belum diinput'
       : `${it.qty} ${it.uom}`;
 
     const isSameQty = Boolean(match && Number(match.qty) === Number(it.qty));
+    const isMatchedOk = isSameQty && !isSameDirMismatch;
+
     const diffSummary = !match
       ? `${opp?.name || group.store} belum input ${it.item}`
-      : !isSameQty
-        ? `QTY ${it.item} selisih: Pengirim ${senderQtyText} vs Penerima ${receiverQtyText}`
-        : '';
+      : isSameDirMismatch
+        ? !isSameQty
+          ? `Salah kategori (${opp?.name || group.store} input '${match.kategori}', seharusnya '${expectedOppKat}') & QTY ${it.item} selisih: ${it.qty} vs ${match.qty}`
+          : `Salah kategori: ${opp?.name || group.store} input '${match.kategori}' (seharusnya '${expectedOppKat}') pada ${it.item}`
+        : !isSameQty
+          ? `QTY ${it.item} selisih: Pengirim ${senderQtyText} vs Penerima ${receiverQtyText}`
+          : '';
 
     return {
       idx,
@@ -303,6 +367,8 @@ export function CompareModal({
       senderQtyText,
       receiverQtyText,
       isSameQty,
+      isSameDirMismatch,
+      isMatchedOk,
       diffSummary,
     };
   });
@@ -311,7 +377,7 @@ export function CompareModal({
   const urlSourceRows =
     matchedOppRowObjs.length > 0
       ? matchedOppRowObjs
-      : oppRelevant.filter((r) => Number(r.date) === dNum);
+      : oppSameStoreAndDate.filter((r) => Number(r.date) === dNum);
   for (const r of urlSourceRows) {
     if (r.imgUrl && r.imgUrl.startsWith('http') && !oppUrls.includes(r.imgUrl)) {
       oppUrls.push(r.imgUrl);
@@ -323,6 +389,10 @@ export function CompareModal({
   let defaultAutoComment = '';
   if (hasMissingOpponentItem) {
     defaultAutoComment = `${opp?.name || group.store} belum input Transfer di Data Analysis (Tgl ${group.date})`;
+  } else if (hasDirectionMismatch && hasDiffQty) {
+    defaultAutoComment = `${opp?.name || group.store} salah input '${sampleMismatchKat}' (seharusnya '${expectedOppKat}') & QTY Transfer selisih`;
+  } else if (hasDirectionMismatch) {
+    defaultAutoComment = `${opp?.name || group.store} salah input kategori '${sampleMismatchKat}' (seharusnya '${expectedOppKat}') pada Transfer Tgl ${group.date}`;
   } else if (hasDiffQty) {
     defaultAutoComment = `QTY Transfer antara ${senderName} dan ${receiverName} selisih`;
   } else if (!senderImgUrl || !receiverImgUrl) {
@@ -463,6 +533,8 @@ export function CompareModal({
                     senderQtyText,
                     receiverQtyText,
                     isSameQty,
+                    isSameDirMismatch,
+                    isMatchedOk,
                     diffSummary,
                   }) => {
                     const curSt = String(it.status || '').toUpperCase();
@@ -496,7 +568,9 @@ export function CompareModal({
                       <div
                         key={it.row}
                         className={`bg-white rounded-xl border p-4 space-y-3 ${
-                          isSameQty ? 'border-emerald-200' : 'border-amber-200'
+                          isMatchedOk
+                            ? 'border-emerald-200'
+                            : 'border-amber-200'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-3">
@@ -510,9 +584,11 @@ export function CompareModal({
                                 ? 'text-blue-700'
                                 : !match
                                   ? 'text-red-700'
-                                  : isSameQty
-                                    ? 'text-emerald-700'
-                                    : 'text-amber-700'
+                                  : isSameDirMismatch
+                                    ? 'text-red-700'
+                                    : isSameQty
+                                      ? 'text-emerald-700'
+                                      : 'text-amber-700'
                             }`}
                           >
                             {curSt === 'ADJUST BY CC' ||
@@ -520,11 +596,23 @@ export function CompareModal({
                               ? 'Adjust by CC'
                               : !match
                                 ? 'Lawan Belum Input'
-                                : isSameQty
-                                  ? 'QTY Sesuai'
-                                  : 'QTY Selisih'}
+                                : isSameDirMismatch
+                                  ? !isSameQty
+                                    ? `Arah Salah (${match.kategori}) · QTY Selisih`
+                                    : `Arah Salah (${match.kategori})`
+                                  : isSameQty
+                                    ? 'QTY Sesuai'
+                                    : 'QTY Selisih'}
                           </span>
                         </div>
+
+                        {isSameDirMismatch && match && (
+                          <div className="rounded-lg bg-red-50 border border-red-200 px-2.5 py-1.5 text-xs font-medium text-red-800">
+                            {opp.name} menginput{' '}
+                            <strong>{match.kategori}</strong>, seharusnya{' '}
+                            <strong>{expectedOppKat}</strong>.
+                          </div>
+                        )}
 
                         <div className="grid grid-cols-2 gap-2.5">
                           <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">

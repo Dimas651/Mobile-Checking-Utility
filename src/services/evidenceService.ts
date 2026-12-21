@@ -1,9 +1,12 @@
 import type {
+  AdjustFieldOptions,
   CheckGroup,
   CheckItem,
   CompareRow,
   CompareSheetData,
   DailySoTabData,
+  MatrixSheetKind,
+  MatrixTabData,
   ParsedSheetTab,
   QuickFix,
   SheetColsMap,
@@ -11,6 +14,11 @@ import type {
 } from '../types/mcu';
 import { fetchWorkspaceJson } from './config';
 import { parseDailySoTab } from './dailySoService';
+import {
+  parsePenyusutanTab,
+  parseSoldItemTab,
+  parseVarianceTab,
+} from './matrixSheetsService';
 import {
   loadStoreWorkbook,
   type SheetDataModel,
@@ -60,6 +68,7 @@ export function simplifyUOMCAR(uom: string): string {
   if (u === 'btl' || u === 'botol') return 'botol';
   if (u === 'klg' || u === 'kaleng') return 'kaleng';
   if (u === 'box' || u === 'dus' || u === 'karton' || u === 'ctn') return 'box';
+  if (u === 'bal' || u === 'ball') return 'bal';
   return u;
 }
 
@@ -80,13 +89,22 @@ function extractNoteComment(rawNote: string): string {
     .trim();
 }
 
+function normalizeSheetTitle(title: string): string {
+  return String(title || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
 function findSheetByNames(
   wb: WorkbookModel,
   candidatesUpper: string[]
 ): SheetDataModel | null {
   for (const target of candidatesUpper) {
+    const normTarget = normalizeSheetTitle(target);
     const found = wb.sheets.find(
-      (s) => s.name.trim().toUpperCase() === target
+      (s) => normalizeSheetTitle(s.name) === normTarget
     );
     if (found) return found;
   }
@@ -795,7 +813,7 @@ function parseWasteSheet(
     if (expectedUom) {
       const u1 = simplifyUOMCAR(uom);
       const u2 = simplifyUOMCAR(expectedUom);
-      if (u1 !== u2 && u1 !== '' && u2 !== '') {
+      if (u1 !== 'pcs' && u1 !== u2 && u1 !== '' && u2 !== '') {
         const capUom =
           expectedUom.charAt(0).toUpperCase() + expectedUom.slice(1);
         carIssues.push(
@@ -1488,6 +1506,20 @@ const EMPTY_DAILY_SO: DailySoTabData = {
   availableDays: [],
 };
 
+const EMPTY_MATRIX_TAB = (
+  kind: MatrixSheetKind,
+  sheetName: string
+): MatrixTabData => ({
+  kind,
+  found: false,
+  sheetName,
+  items: [],
+  anomalies: [],
+  categories: [],
+  availableDays: [],
+  redHighlightCount: 0,
+});
+
 export async function getStoreCheckData(
   spreadsheetId: string,
   token: string,
@@ -1501,8 +1533,19 @@ export async function getStoreCheckData(
     const waste = parseWasteSheet(wb, masterUOM);
     const process = parseProcessSheet(wb);
     const dailySo = parseDailySoTab(wb);
+    const penyusutan = parsePenyusutanTab(wb);
+    const variance = parseVarianceTab(wb);
+    const soldItem = parseSoldItemTab(wb);
 
-    if (!intito.found && !waste.found && !process.found && !dailySo.found) {
+    if (
+      !intito.found &&
+      !waste.found &&
+      !process.found &&
+      !dailySo.found &&
+      !penyusutan.found &&
+      !variance.found &&
+      !soldItem.found
+    ) {
       return {
         success: false,
         isGoogleSheet: wb.isGoogleSheet,
@@ -1510,18 +1553,27 @@ export async function getStoreCheckData(
         waste,
         process,
         dailySo,
+        penyusutan,
+        variance,
+        soldItem,
         error:
-          "Sheet 'In, TITO', 'Waste - Management', 'Process - Management', maupun 'Daily - SO' tidak ditemukan.",
+          "Sheet 'In, TITO', 'Waste - Management', 'Process - Management', 'Daily - SO', 'Penyusutan', 'Variance - Usage', maupun 'Sold Item' tidak ditemukan.",
       };
     }
+
+    const sheetNames = wb.sheets.map((s) => s.name);
 
     return {
       success: true,
       isGoogleSheet: wb.isGoogleSheet,
+      sheetNames,
       intito,
       waste,
       process,
       dailySo,
+      penyusutan,
+      variance,
+      soldItem,
     };
   } catch (err: unknown) {
     if (err instanceof Error && err.name === 'WorkspaceAuthError') {
@@ -1535,6 +1587,9 @@ export async function getStoreCheckData(
       waste: { found: false, sheetName: 'Waste - Management', cols: {}, groups: [], dates: [] },
       process: { found: false, sheetName: 'Process - Management', cols: {}, groups: [], dates: [] },
       dailySo: EMPTY_DAILY_SO,
+      penyusutan: EMPTY_MATRIX_TAB('PENYUSUTAN', 'Penyusutan'),
+      variance: EMPTY_MATRIX_TAB('VARIANCE', 'Variance - Usage'),
+      soldItem: EMPTY_MATRIX_TAB('SOLD_ITEM', 'Sold Item'),
       error: `Gagal membaca file store: ${message}`,
     };
   }
@@ -1558,10 +1613,25 @@ export async function resolveImgurPreview(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url: cleanUrl }),
     });
-    return (await res.json()) as {
+    const json = (await res.json()) as {
       success: boolean;
       images?: string[];
       error?: string;
+    };
+    const validImages = Array.isArray(json.images)
+      ? json.images
+          .map((u) => String(u || '').trim())
+          .filter((u) => u.length > 0 && /^https?:\/\//i.test(u))
+      : [];
+    if (json.success && validImages.length === 0) {
+      return {
+        success: false,
+        error: "Gambar tidak dapat diekstrak otomatis. Gunakan tombol 'Buka Imgur'.",
+      };
+    }
+    return {
+      ...json,
+      images: validImages,
     };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unknown error';
@@ -1647,10 +1717,14 @@ export async function updateItemIndicators(
       } else if (val === 'TO BE CONFIRM') {
         bgColor = { red: 1, green: 1, blue: 0 };
         fgColor = { red: 0, green: 0, blue: 0 };
+        fontFamily = 'Lexend';
+        fontSize = 9;
         bold = true;
       } else if (val === 'NOT CLEAR') {
         bgColor = { red: 1, green: 0, blue: 0 };
         fgColor = { red: 1, green: 1, blue: 1 };
+        fontFamily = 'Lexend';
+        fontSize = 9;
         bold = true;
       }
 
@@ -1896,6 +1970,8 @@ export async function adjustSheetRow(
                   backgroundColor: ADJUST_ORANGE,
                   textFormat: {
                     foregroundColor: { red: 0, green: 0, blue: 0 },
+                    fontFamily: 'Lexend',
+                    fontSize: 9,
                     bold: true,
                   },
                 },
@@ -1925,6 +2001,212 @@ export async function adjustSheetRow(
     }
     const message = err instanceof Error ? err.message : 'Unknown error';
     return { success: false, error: `Gagal menyimpan adjust: ${message}` };
+  }
+}
+
+interface SheetValidationRule {
+  condition?: {
+    type?: string;
+    values?: Array<{ userEnteredValue?: string }>;
+  };
+}
+
+interface SheetValidationGridRes {
+  sheets?: Array<{
+    properties?: { title?: string };
+    data?: Array<{
+      rowData?: Array<{
+        values?: Array<{
+          dataValidation?: SheetValidationRule;
+        }>;
+      }>;
+    }>;
+  }>;
+}
+
+const adjustDropdownCache = new Map<string, AdjustFieldOptions>();
+
+export function dedupeOptionStrings(
+  ...lists: Array<string[] | undefined>
+): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const list of lists) {
+    if (!list) continue;
+    for (const raw of list) {
+      const clean = String(raw || '').trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(clean);
+      }
+    }
+  }
+  return result;
+}
+
+async function resolveValidationOptions(
+  spreadsheetId: string,
+  refSheetTitle: string,
+  rule: SheetValidationRule | undefined,
+  rangeCache: Map<string, string[]>,
+  token: string
+): Promise<string[]> {
+  const type = rule?.condition?.type;
+  const vals = rule?.condition?.values || [];
+  if (!type) return [];
+
+  if (type === 'ONE_OF_LIST') {
+    return dedupeOptionStrings(vals.map((v) => String(v.userEnteredValue || '')));
+  }
+
+  if (type === 'ONE_OF_RANGE') {
+    const rawFormula = String(vals[0]?.userEnteredValue || '').trim();
+    if (!rawFormula) return [];
+    let rangeStr = rawFormula.startsWith('=') ? rawFormula.slice(1) : rawFormula;
+    if (!rangeStr.includes('!')) {
+      const safeTitle = refSheetTitle.replace(/'/g, "''");
+      rangeStr = `'${safeTitle}'!${rangeStr}`;
+    }
+    const cached = rangeCache.get(rangeStr);
+    if (cached) return cached;
+
+    try {
+      const res = await fetchWorkspaceJson<{ values?: Array<Array<string | number>> }>(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(rangeStr)}`,
+        token
+      );
+      const list = dedupeOptionStrings(
+        (res.values || []).flat().map((v) => String(v ?? ''))
+      );
+      rangeCache.set(rangeStr, list);
+      return list;
+    } catch (err) {
+      if (err instanceof Error && err.name === 'WorkspaceAuthError') {
+        throw err;
+      }
+      rangeCache.set(rangeStr, []);
+      return [];
+    }
+  }
+
+  return [];
+}
+
+/**
+ * Mengambil opsi dropdown dari Data Validation sheet Data Analysis store
+ * (kategori, store asal/tujuan, nama item, dan UOM) lalu menggabungkannya
+ * dengan daftar nilai yang sudah ada di workbook sebagai fallback instan.
+ */
+export async function getAdjustFieldOptions(
+  params: {
+    spreadsheetId: string;
+    sheetName: string;
+    row: number;
+    cols: SheetColsMap;
+    isGoogleSheet: boolean;
+    fallback?: Partial<AdjustFieldOptions>;
+  },
+  token: string | null
+): Promise<AdjustFieldOptions> {
+  const fb = params.fallback || {};
+  const mergeWithFallback = (sheetOpts: AdjustFieldOptions): AdjustFieldOptions => {
+    const mergedUom = dedupeOptionStrings(sheetOpts.uom, fb.uom);
+    return {
+      kategori: dedupeOptionStrings(sheetOpts.kategori, fb.kategori),
+      store: dedupeOptionStrings(sheetOpts.store, fb.store),
+      item: dedupeOptionStrings(sheetOpts.item, fb.item),
+      uom: mergedUom,
+      uomIn: dedupeOptionStrings(sheetOpts.uomIn, fb.uomIn, mergedUom),
+      uomOut: dedupeOptionStrings(sheetOpts.uomOut, fb.uomOut, mergedUom),
+    };
+  };
+
+  if (!params.isGoogleSheet || !token || !params.spreadsheetId || !params.sheetName) {
+    return mergeWithFallback({
+      kategori: [],
+      store: [],
+      item: [],
+      uom: [],
+      uomIn: [],
+      uomOut: [],
+    });
+  }
+
+  const cacheKey = `${params.spreadsheetId}:${params.sheetName}`;
+  const cached = adjustDropdownCache.get(cacheKey);
+  if (cached) {
+    return mergeWithFallback(cached);
+  }
+
+  try {
+    const safeTitle = params.sheetName.replace(/'/g, "''");
+    const targetRow = Math.max(2, Number(params.row) || 2);
+    const probeRows = targetRow === 2 ? [2] : [targetRow, 2];
+    const rangeParams = probeRows
+      .map((r) => `ranges=${encodeURIComponent(`'${safeTitle}'!A${r}:K${r}`)}`)
+      .join('&');
+
+    const meta = await fetchWorkspaceJson<SheetValidationGridRes>(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(params.spreadsheetId)}?${rangeParams}&fields=sheets(properties(title),data.rowData.values.dataValidation)`,
+      token
+    );
+
+    const sheetBlock = meta.sheets?.[0];
+    const realTitle = sheetBlock?.properties?.title || params.sheetName;
+    const dataBlocks = sheetBlock?.data || [];
+    const rangeCache = new Map<string, string[]>();
+
+    const readColValidation = async (col1Based?: number): Promise<string[]> => {
+      if (!col1Based || col1Based < 1) return [];
+      const colIdx = col1Based - 1;
+      for (const block of dataBlocks) {
+        const rule = block.rowData?.[0]?.values?.[colIdx]?.dataValidation;
+        if (!rule) continue;
+        const resolved = await resolveValidationOptions(
+          params.spreadsheetId,
+          realTitle,
+          rule,
+          rangeCache,
+          token
+        );
+        if (resolved.length > 0) return resolved;
+      }
+      return [];
+    };
+
+    const [kategori, store, item, uom, uomIn, uomOut] = await Promise.all([
+      readColValidation(params.cols.kat),
+      readColValidation(params.cols.store),
+      readColValidation(params.cols.item),
+      readColValidation(params.cols.uom),
+      readColValidation(params.cols.uomIn),
+      readColValidation(params.cols.uomOut),
+    ]);
+
+    const sheetOpts: AdjustFieldOptions = {
+      kategori,
+      store,
+      item,
+      uom,
+      uomIn,
+      uomOut,
+    };
+    adjustDropdownCache.set(cacheKey, sheetOpts);
+    return mergeWithFallback(sheetOpts);
+  } catch (err) {
+    if (err instanceof Error && err.name === 'WorkspaceAuthError') {
+      throw err;
+    }
+    return mergeWithFallback({
+      kategori: [],
+      store: [],
+      item: [],
+      uom: [],
+      uomIn: [],
+      uomOut: [],
+    });
   }
 }
 

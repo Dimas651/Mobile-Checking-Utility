@@ -299,6 +299,7 @@ function buildStoreEntries(
     {
       h: { name: string; region: string } | null;
       label: string;
+      score: number;
       info: { id: string; name: string; mimeType: string; isGoogleSheet: boolean };
     }
   > = {};
@@ -312,10 +313,18 @@ function buildStoreEntries(
       handleByCompact[compact] || handleByTokens[storeMatchKey(raw)] || null;
     const key = h ? `H:${h.name}` : `F:${compact}`;
     const isGs = f.mimeType === MIME_GOOGLE_SHEETS;
-    if (byKey[key] && (byKey[key].info.isGoogleSheet || !isGs)) continue;
+    const isDataAnalysis = /\bDATA\s*ANAL[IY]S[IA]S?\b/i.test(f.name);
+    const isCopyOrBackup = /\b(COPY|SALINAN|BACKUP|OLD|ARSIP|TEMPLATE)\b/i.test(
+      f.name
+    );
+    const score =
+      (isGs ? 100 : 0) + (isDataAnalysis ? 50 : 0) + (isCopyOrBackup ? -20 : 0);
+
+    if (byKey[key] && byKey[key].score >= score) continue;
     byKey[key] = {
       h,
       label: raw.toUpperCase(),
+      score,
       info: { id: f.id, name: f.name, mimeType: f.mimeType, isGoogleSheet: isGs },
     };
   }
