@@ -1,12 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   Check,
   ExternalLink,
   ImageOff,
+  RotateCcw,
+  RotateCw,
   SlidersHorizontal,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   resolveImgurPreview,
@@ -66,21 +70,43 @@ const normItemBase = (s: string) =>
     .trim();
 
 function CompareSjBox({
+  label,
+  storeName,
   url,
   imgCache,
   onCacheImages,
 }: {
+  label: string;
+  storeName: string;
   url: string;
   imgCache: Record<string, string[]>;
   onCacheImages: (url: string, images: string[]) => void;
 }) {
   const [imgs, setImgs] = useState<string[]>(imgCache[url] || []);
-  const [loading, setLoading] = useState(!imgCache[url]);
+  const [loading, setLoading] = useState(
+    Boolean(url && url.startsWith('http') && !imgCache[url])
+  );
   const [err, setErr] = useState<string | null>(null);
-  const [zoomedUrl, setZoomedUrl] = useState<string | null>(null);
+  const [deg, setDeg] = useState(0);
+  const [zoomed, setZoomed] = useState(false);
+  const [naturalSizes, setNaturalSizes] = useState<
+    Record<string, { w: number; h: number }>
+  >({});
+  const [containerSize, setContainerSize] = useState({ w: 420, h: 420 });
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!url || !url.startsWith('http')) return;
+    setDeg(0);
+    setZoomed(false);
+    setErr(null);
+  }, [url]);
+
+  useEffect(() => {
+    if (!url || !url.startsWith('http')) {
+      setImgs([]);
+      setLoading(false);
+      return;
+    }
     if (imgCache[url]) {
       const validCached = imgCache[url].filter(
         (u) => typeof u === 'string' && u.trim().length > 0
@@ -118,57 +144,168 @@ function CompareSjBox({
     };
   }, [url, imgCache, onCacheImages]);
 
-  if (!url || !url.startsWith('http')) {
-    return (
-      <div className="py-6 px-4 bg-red-50 text-red-700 text-xs font-semibold text-center flex flex-col items-center gap-1.5">
-        <ImageOff className="w-5 h-5 text-red-500" />
-        <span>Belum input surat jalan</span>
-      </div>
-    );
-  }
+  useEffect(() => {
+    const updateSize = () => {
+      if (containerRef.current) {
+        setContainerSize({
+          w: Math.max(containerRef.current.clientWidth - 24, 160),
+          h: Math.max(containerRef.current.clientHeight - 24, 160),
+        });
+      }
+    };
+    const timer = setTimeout(updateSize, 50);
+    window.addEventListener('resize', updateSize);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('resize', updateSize);
+    };
+  }, [url, imgs.length]);
 
-  if (loading) {
-    return (
-      <div className="bg-slate-950 text-slate-300 text-xs p-6 text-center">
-        Memuat foto surat jalan...
-      </div>
-    );
-  }
-
-  if (err) {
-    return (
-      <div className="bg-slate-950 text-red-300 text-xs p-4 text-center">
-        {err}
-      </div>
-    );
-  }
-
+  const hasUrl = Boolean(url && url.startsWith('http'));
   const validImgs = imgs.filter(
     (u) => typeof u === 'string' && u.trim().length > 0
   );
-
-  if (validImgs.length === 0) {
-    return (
-      <div className="bg-slate-950 text-red-300 text-xs p-4 text-center">
-        Gagal memuat foto surat jalan.
-      </div>
-    );
-  }
+  const canTransform = hasUrl && !loading && !err && validImgs.length > 0;
+  const isQuarterTurn = deg % 180 !== 0;
 
   return (
-    <div className="bg-slate-950 p-3 flex flex-col items-center gap-3 overflow-auto max-h-[420px]">
-      {validImgs.map((u) => (
-        <img
-          key={u}
-          src={u}
-          alt="Surat Jalan"
-          referrerPolicy="no-referrer"
-          onClick={() => setZoomedUrl((prev) => (prev === u ? null : u))}
-          className={`rounded-lg bg-white cursor-pointer transition-all ${
-            zoomedUrl === u ? 'w-[180%] max-w-none' : 'max-w-full max-h-[360px]'
-          }`}
-        />
-      ))}
+    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+      <div className="px-3.5 py-2.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-[10px] uppercase tracking-wide text-slate-300 font-semibold truncate">
+            {label}
+          </div>
+          <div className="text-sm font-bold truncate">{storeName}</div>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {canTransform && (
+            <>
+              <button
+                type="button"
+                onClick={() => setDeg((d) => (d - 90 + 360) % 360)}
+                className="min-h-[32px] px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold inline-flex items-center gap-1"
+                title="Putar kiri 90°"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">90°</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeg((d) => (d + 90) % 360)}
+                className="min-h-[32px] px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold inline-flex items-center gap-1"
+                title="Putar kanan 90°"
+              >
+                <RotateCw className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">90°</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoomed((z) => !z)}
+                className={`min-h-[32px] px-2 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 ${
+                  zoomed
+                    ? 'bg-blue-600 border-blue-500 text-white'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+                }`}
+                title={zoomed ? 'Pas Layar' : 'Zoom'}
+              >
+                {zoomed ? (
+                  <ZoomOut className="w-3.5 h-3.5" />
+                ) : (
+                  <ZoomIn className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </>
+          )}
+          {hasUrl && (
+            <a
+              href={url}
+              target="_blank"
+              rel="noreferrer"
+              className="min-h-[32px] px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-blue-300 inline-flex items-center gap-1 font-semibold"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Imgur</span>
+            </a>
+          )}
+        </div>
+      </div>
+
+      {!hasUrl ? (
+        <div className="py-10 px-4 bg-red-50 text-red-700 text-xs font-semibold text-center flex flex-col items-center gap-1.5">
+          <ImageOff className="w-5 h-5 text-red-500" />
+          <span>Belum input surat jalan</span>
+        </div>
+      ) : loading ? (
+        <div className="bg-slate-950 text-slate-300 text-xs p-10 text-center min-h-[260px] flex items-center justify-center">
+          Memuat foto surat jalan...
+        </div>
+      ) : err ? (
+        <div className="bg-slate-950 text-red-300 text-xs p-8 text-center min-h-[260px] flex items-center justify-center">
+          {err}
+        </div>
+      ) : validImgs.length === 0 ? (
+        <div className="bg-slate-950 text-red-300 text-xs p-8 text-center min-h-[260px] flex items-center justify-center">
+          Gagal memuat foto surat jalan.
+        </div>
+      ) : (
+        <div
+          ref={containerRef}
+          className="bg-slate-950 p-3 flex flex-col items-center gap-3 overflow-auto h-[420px] lg:h-[480px]"
+        >
+          {validImgs.map((u) => {
+            const nat = naturalSizes[u] || { w: 800, h: 600 };
+            const visNatW = isQuarterTurn ? nat.h : nat.w;
+            const visNatH = isQuarterTurn ? nat.w : nat.h;
+            const fitScale = Math.min(
+              containerSize.w / visNatW,
+              containerSize.h / visNatH
+            );
+            const scale = zoomed
+              ? Math.max(fitScale * 1.9, (containerSize.w * 1.15) / visNatW)
+              : fitScale;
+            const renderW = Math.max(Math.round(nat.w * scale), 60);
+            const renderH = Math.max(Math.round(nat.h * scale), 60);
+
+            return (
+              <div
+                key={u}
+                onClick={() => setZoomed((z) => !z)}
+                style={{
+                  width: `${isQuarterTurn ? renderH : renderW}px`,
+                  height: `${isQuarterTurn ? renderW : renderH}px`,
+                }}
+                className={`relative shrink-0 overflow-hidden rounded-lg bg-white shadow-lg mx-auto my-auto transition-all ${
+                  zoomed ? 'cursor-zoom-out' : 'cursor-zoom-in'
+                }`}
+              >
+                <img
+                  src={u}
+                  alt="Surat Jalan"
+                  referrerPolicy="no-referrer"
+                  onLoad={(e) => {
+                    const imgEl = e.currentTarget;
+                    if (imgEl.naturalWidth && imgEl.naturalHeight) {
+                      setNaturalSizes((prev) => ({
+                        ...prev,
+                        [u]: {
+                          w: imgEl.naturalWidth,
+                          h: imgEl.naturalHeight,
+                        },
+                      }));
+                    }
+                  }}
+                  style={{
+                    width: `${renderW}px`,
+                    height: `${renderH}px`,
+                    transform: `translate(-50%, -50%) rotate(${deg}deg)`,
+                  }}
+                  className="absolute top-1/2 left-1/2 max-w-none select-none transition-transform duration-200"
+                />
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
@@ -912,59 +1049,21 @@ export function CompareModal({
               </div>
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                  <div className="px-4 py-2.5 bg-slate-900 text-white flex items-center justify-between gap-2">
-                    <div>
-                      <div className="text-[10px] uppercase tracking-wide text-slate-300 font-semibold">
-                        Surat Jalan Pengirim (Transfer OUT)
-                      </div>
-                      <div className="text-sm font-bold">{senderName}</div>
-                    </div>
-                    {senderImgUrl.startsWith('http') && (
-                      <a
-                        href={senderImgUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-xs text-blue-300 inline-flex items-center gap-1 font-semibold"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>Imgur</span>
-                      </a>
-                    )}
-                  </div>
-                  <CompareSjBox
-                    url={senderImgUrl}
-                    imgCache={imgCache}
-                    onCacheImages={onCacheImages}
-                  />
-                </div>
+                <CompareSjBox
+                  label="Surat Jalan Pengirim (Transfer OUT)"
+                  storeName={senderName}
+                  url={senderImgUrl}
+                  imgCache={imgCache}
+                  onCacheImages={onCacheImages}
+                />
 
-                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                  <div className="px-4 py-2.5 bg-slate-900 text-white flex items-center justify-between gap-2">
-                    <div>
-                      <div className="text-[10px] uppercase tracking-wide text-slate-300 font-semibold">
-                        Surat Jalan Penerima (Transfer IN)
-                      </div>
-                      <div className="text-sm font-bold">{receiverName}</div>
-                    </div>
-                    {receiverImgUrl.startsWith('http') && (
-                      <a
-                        href={receiverImgUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-xs text-blue-300 inline-flex items-center gap-1 font-semibold"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>Imgur</span>
-                      </a>
-                    )}
-                  </div>
-                  <CompareSjBox
-                    url={receiverImgUrl}
-                    imgCache={imgCache}
-                    onCacheImages={onCacheImages}
-                  />
-                </div>
+                <CompareSjBox
+                  label="Surat Jalan Penerima (Transfer IN)"
+                  storeName={receiverName}
+                  url={receiverImgUrl}
+                  imgCache={imgCache}
+                  onCacheImages={onCacheImages}
+                />
               </div>
             )}
           </div>

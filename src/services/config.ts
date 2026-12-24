@@ -3,6 +3,8 @@ import type { RootFolderConfig } from '../types/mcu';
 export const DEFAULT_ROOT_CONFIG: RootFolderConfig = {
   dataAnalysisRootId: '1d6SIwk4rwlt5YeaQO-AVJEeni0y6Z3YB',
   findingRootId: '1nSNdRVzE58lvDUgxU0iDFVWhW3DaUI-v',
+  esbRootId: '1ZemH0r-lFMJlWocXXvBABLDnGjJWB5_4',
+  rumusRootId: '1OzM5nfO5fkpwmFVnkGPV-p0486MC7fC7',
 };
 
 export const MONTHS = [
@@ -37,33 +39,48 @@ export class WorkspaceAuthError extends Error {
 export async function fetchWorkspaceJson<T>(
   url: string,
   token: string,
-  init?: RequestInit
+  init?: RequestInit,
+  retries = 3
 ): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      ...(init?.headers || {}),
-    },
-  });
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const res = await fetch(url, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        ...(init?.headers || {}),
+      },
+    });
 
-  if (res.status === 401) {
-    throw new WorkspaceAuthError();
-  }
-
-  if (!res.ok) {
-    let errText = `HTTP ${res.status}`;
-    try {
-      const errJson = (await res.json()) as { error?: { message?: string } };
-      if (errJson?.error?.message) {
-        errText = errJson.error.message;
-      }
-    } catch {
-      // keep status text
+    if (res.status === 401) {
+      throw new WorkspaceAuthError();
     }
-    throw new Error(errText);
+
+    if (res.status === 429 && attempt < retries) {
+      const retryAfter = Number(res.headers.get('Retry-After'));
+      const delayMs =
+        Number.isFinite(retryAfter) && retryAfter > 0
+          ? retryAfter * 1000
+          : 5000 * (attempt + 1);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      continue;
+    }
+
+    if (!res.ok) {
+      let errText = `HTTP ${res.status}`;
+      try {
+        const errJson = (await res.json()) as { error?: { message?: string } };
+        if (errJson?.error?.message) {
+          errText = errJson.error.message;
+        }
+      } catch {
+        // keep status text
+      }
+      throw new Error(errText);
+    }
+
+    return (await res.json()) as T;
   }
 
-  return (await res.json()) as T;
+  throw new Error('Quota Google Sheets terlampaui. Coba lagi sebentar lagi.');
 }

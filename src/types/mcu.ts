@@ -5,12 +5,15 @@ export type SheetTabKey =
   | 'DAILY_SO'
   | 'PENYUSUTAN'
   | 'VARIANCE'
-  | 'SOLD_ITEM';
+  | 'SOLD_ITEM'
+  | 'ANALYST';
 export type FilterMode = 'PENDING' | 'CAR' | 'ALL' | 'CLEAR';
 
 export interface RootFolderConfig {
   dataAnalysisRootId: string;
   findingRootId: string;
+  esbRootId: string;
+  rumusRootId: string;
 }
 
 export interface MonthOption {
@@ -354,3 +357,192 @@ export interface RtaMatchResult {
   qtyDiff: number | null;
 }
 
+export interface FormulaCellSnapshot {
+  label: string;
+  colLetter: string;
+  a1: string;
+  formula: string;
+  displayValue: string;
+  isFormula: boolean;
+  errorType?: string;
+}
+
+export interface FormulaAuditFinding {
+  severity: 'error' | 'warning' | 'info';
+  sheet: 'VARIANCE' | 'PENYUSUTAN';
+  title: string;
+  detail: string;
+}
+
+export interface AnalystTransactionRow {
+  sheet: 'In, TITO' | 'Process - Management' | 'Waste - Management';
+  row: number;
+  date: string;
+  kategori: string;
+  store: string;
+  item: string;
+  uom: string;
+  qty: number;
+  qtyRaw: string;
+  uomOut?: string;
+  qtyOut?: string;
+  status: string;
+  remark: string;
+  matchedByFormula: boolean;
+  mismatchReason?: string;
+}
+
+export interface AnalystReconciliationSnapshot {
+  storeName: string;
+  itemName: string;
+  cleanItemName: string;
+  uom: string;
+  day: number;
+  prevDay: number;
+  formulaLoaded: boolean;
+  formulaError?: string;
+  formulaCriteria: {
+    hasParsedSumifs: boolean;
+    exactItemNames: string[];
+    exactUoms: string[];
+    allowedWasteCategories: string[];
+    allowedInCategories: string[];
+    quotedDates: string[];
+    dailySoRefs: string[];
+  };
+  dailySoPrev: {
+    found: boolean;
+    row?: number;
+    utuh: number;
+    potong: number;
+    uomUtuh: string;
+    uomPotong: string;
+    utuhNote?: string;
+    potongNote?: string;
+  };
+  dailySoCurr: {
+    found: boolean;
+    row?: number;
+    utuh: number;
+    potong: number;
+    uomUtuh: string;
+    uomPotong: string;
+    utuhNote?: string;
+    potongNote?: string;
+  };
+  varianceSummary: {
+    found: boolean;
+    row?: number;
+    category?: string;
+    uom?: string;
+    sys: number;
+    act: number;
+    qty: number;
+    pct: number | null;
+    lamp?: string;
+    note?: string;
+    adjustedByCc?: boolean;
+  };
+  penyusutanSummary: {
+    found: boolean;
+    row?: number;
+    category?: string;
+    uom?: string;
+    sys: number;
+    act: number;
+    qty: number;
+    pct: number | null;
+    lamp?: string;
+    note?: string;
+    adjustedByCc?: boolean;
+  };
+  totals: {
+    inQty: number;
+    transferInQty: number;
+    transferOutQty: number;
+    processQty: number;
+    wasteSortirQty: number;
+    wasteReturQty: number;
+    wasteOtherQty: number;
+    computedSys: number | null;
+    sheetSysDiff: number | null;
+    unmatchedCount: number;
+  };
+  transactions: AnalystTransactionRow[];
+  varianceFormulas: FormulaCellSnapshot[];
+  neighborVarianceFormulas: FormulaCellSnapshot[];
+  neighborDayVariance?: number;
+  penyusutanFormulas: FormulaCellSnapshot[];
+  neighborPenyusutanFormulas: FormulaCellSnapshot[];
+  neighborDayPenyusutan?: number;
+  formulaFindings: FormulaAuditFinding[];
+}
+
+export interface AiAnalystFinding {
+  severity: 'error' | 'warning' | 'ok';
+  title: string;
+  detail: string;
+}
+
+export interface AiAnalystResult {
+  rootCauseTitle: string;
+  confidence: 'Tinggi' | 'Sedang' | 'Perlu Verifikasi';
+  summary: string;
+  skCalculationComparison: string;
+  formulaDiagnosis: string;
+  keyFindings: AiAnalystFinding[];
+  recommendedActions: string[];
+  whatsappDraft: string;
+  extractedFromScreenshot?: {
+    storeMentioned?: string;
+    itemMentioned?: string;
+    dateMentioned?: string;
+    complaint?: string;
+    calculatorText?: string;
+  };
+}
+
+export interface EsbMasterOption {
+  id: string;
+  name: string;
+}
+
+export type EsbAuditTipe = 'OFFLINE' | 'ONLINE';
+
+export type EsbAuditSlotStatus =
+  | 'MATCH'
+  | 'DIFF'
+  | 'MISSING_DA'
+  | 'MISSING_ESB'
+  | 'ERROR';
+
+export interface EsbAuditItemDiff {
+  row: number;
+  itemName: string;
+  daValue: number | null;
+  esbValue: number | null;
+  daRaw: string;
+  esbRaw: string;
+  diff: number | null;
+  status: 'MATCH' | 'DIFF' | 'MISSING_DA' | 'ONLY_DA';
+}
+
+export interface EsbAuditSlotResult {
+  key: string;
+  day: number;
+  dateStr: string;
+  tipe: EsbAuditTipe;
+  targetCol: number;
+  colLetter: string;
+  status: EsbAuditSlotStatus;
+  esbFileName?: string;
+  totalItems: number;
+  matchCount: number;
+  diffCount: number;
+  missingDaCount: number;
+  message: string;
+  esbValues: Array<Array<string | number>>;
+  diffs: EsbAuditItemDiff[];
+  applied?: boolean;
+  ignored?: boolean;
+}

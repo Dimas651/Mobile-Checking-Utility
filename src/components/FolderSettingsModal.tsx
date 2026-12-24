@@ -18,11 +18,15 @@ export function FolderSettingsModal({
 }: FolderSettingsModalProps) {
   const [dataRoot, setDataRoot] = useState(config.dataAnalysisRootId);
   const [findingRoot, setFindingRoot] = useState(config.findingRootId);
+  const [esbRoot, setEsbRoot] = useState(config.esbRootId);
+  const [rumusRoot, setRumusRoot] = useState(config.rumusRootId);
 
   useEffect(() => {
     if (isOpen) {
       setDataRoot(config.dataAnalysisRootId);
       setFindingRoot(config.findingRootId);
+      setEsbRoot(config.esbRootId);
+      setRumusRoot(config.rumusRootId);
     }
   }, [isOpen, config]);
 
@@ -75,12 +79,37 @@ export function FolderSettingsModal({
             />
           </div>
 
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">
+              Folder ID Root ESB (Cek Sold Item)
+            </label>
+            <input
+              type="text"
+              value={esbRoot}
+              onChange={(e) => setEsbRoot(e.target.value)}
+              className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular text-xs sm:text-sm outline-none focus:border-blue-500"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">
+              Folder ID Root Master Rumus (Offline &amp; Online)
+            </label>
+            <input
+              type="text"
+              value={rumusRoot}
+              onChange={(e) => setRumusRoot(e.target.value)}
+              className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular text-xs sm:text-sm outline-none focus:border-blue-500"
+            />
+          </div>
+
           <div className="flex items-center justify-between gap-2 pt-2">
             <button
               type="button"
               onClick={() => {
                 setDataRoot(DEFAULT_ROOT_CONFIG.dataAnalysisRootId);
                 setFindingRoot(DEFAULT_ROOT_CONFIG.findingRootId);
+                setEsbRoot(DEFAULT_ROOT_CONFIG.esbRootId);
+                setRumusRoot(DEFAULT_ROOT_CONFIG.rumusRootId);
               }}
               className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 hover:bg-slate-50"
             >
@@ -101,6 +130,8 @@ export function FolderSettingsModal({
                   onSave({
                     dataAnalysisRootId: dataRoot.trim(),
                     findingRootId: findingRoot.trim(),
+                    esbRootId: esbRoot.trim(),
+                    rumusRootId: rumusRoot.trim(),
                   });
                   onClose();
                 }}

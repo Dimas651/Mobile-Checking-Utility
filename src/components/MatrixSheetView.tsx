@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { type ReactNode, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CalendarRange,
@@ -26,6 +26,7 @@ interface MatrixSheetViewProps {
     day: number,
     anomaly?: MatrixAnomaly
   ) => void;
+  esbAuditSlot?: ReactNode;
 }
 
 interface WeekPreset {
@@ -55,6 +56,7 @@ export function MatrixSheetView({
   month,
   isGoogleSheet,
   onOpenAdjust,
+  esbAuditSlot,
 }: MatrixSheetViewProps) {
   const daysInMonth = useMemo(() => {
     const y = Number(year) || new Date().getFullYear();
@@ -505,6 +507,8 @@ export function MatrixSheetView({
           </div>
         </div>
       </section>
+
+      {esbAuditSlot}
 
       {/* RINGKASAN RUPIAH VARIANCE USAGE (RENTANG TANGGAL) */}
       {data.kind === 'VARIANCE' &&
