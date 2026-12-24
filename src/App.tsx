@@ -2109,13 +2109,13 @@ export default function App() {
                     variance.anomalies.length > 0 ||
                       variance.redHighlightCount > 0,
                   ],
-                  [
-                    'SOLD_ITEM',
-                    'Sold Item',
-                    soldItem.redHighlightCount,
-                    soldItem.redHighlightCount > 0,
-                  ],
-                  ['ANALYST', 'Auto Store Analyst Problem', null, false],
+                  //[
+                    //'SOLD_ITEM',
+                   // 'Sold Item',
+                  //  soldItem.redHighlightCount,
+                   // soldItem.redHighlightCount > 0,
+                 // ],
+                //  ['ANALYST', 'Auto Store Analyst Problem', null, false],
                 ] as const
               ).map(([key, label, cnt, isAlertBadge]) => (
                 <button
